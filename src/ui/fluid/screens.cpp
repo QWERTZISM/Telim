@@ -220,6 +220,14 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
         cui_spinner_ex(ui, 20, &so);
         text(ui, "Loading shared media…", CUI_FONT_BODY, 12,
              CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+    } else if (!data.sharedMediaError.empty() &&
+               (!data.sharedMedia || data.sharedMedia->empty())) {
+        text(ui, "Couldn't load shared media.", CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+        text(ui, data.sharedMediaError.c_str(), CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+        text(ui, "Switch tab or chat to retry.", CUI_FONT_BODY, 12,
+             CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
     } else if (data.sharedMedia && !data.sharedMedia->empty()) {
         // Two-column thumbnail grid; click opens the viewer.
         const auto &entries = *data.sharedMedia;

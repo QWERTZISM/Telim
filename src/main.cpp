@@ -1744,6 +1744,9 @@ fluid::FluidInspectorData buildInspectorData(cui_ctx *ui,
     d.sharedMediaLoading =
         !g_mock &&
         !g_session.sharedMediaLoaded(chat.id, g_fluid.inspectorTab);
+    if (!g_mock)
+        d.sharedMediaError =
+            g_session.sharedMediaError(chat.id, g_fluid.inspectorTab);
     const telim::data::PeerFull *full = g_session.peerFull(chat.id);
     if (full) {
         d.details = full->bio.c_str();
@@ -1862,6 +1865,7 @@ void restartClient() {
     g_td.stop();
     g_startAttempted = false;
     g_chatsRequested = false;
+    g_api.resetChatLoading();
     g_wasReady = false;
     g_session.clear();
     g_selected = 0;
@@ -4218,6 +4222,7 @@ void clearLiveState() {
     g_selected = 0;
     g_selectedChatId = 0;
     g_chatsRequested = false;
+    g_api.resetChatLoading();
     g_wasReady = false;
 }
 

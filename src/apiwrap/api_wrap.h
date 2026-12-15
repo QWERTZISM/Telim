@@ -170,9 +170,22 @@ public:
     void clearModifyRequest(const std::string &key);
 
     // --- dialogs (chat list) -------------------------------------------
-    int64_t requestChats();  // getChats(chatListMain, limit 100)
+    // Initial load after Ready: getChats for what is already local,
+    // plus loadChats pagination for main + archive until TDLib's 404
+    // ("all chats have been loaded", td_api.tl loadChats). Loaded
+    // chats arrive via updateNewChat/updateChatPosition; without
+    // loadChats a restored session only ever shows the locally
+    // cached subset (live-verified 16 Dec 2026: 49 of 276 chats).
+    int64_t requestChats();
     int64_t requestChat(int64_t chatId);
-    int64_t requestMoreChats(int limit);  // getChats is limit-based
+    // Scroll trigger: another loadChats page (if not finished) plus
+    // getChats(limit) to surface what is loaded so far.
+    int64_t requestMoreChats(int limit);
+    bool chatListFullyLoaded(bool archive) const {
+        return archive ? chatsLoadedArchive_ : chatsLoadedMain_;
+    }
+    // Account switch / logout: forget pagination state.
+    void resetChatLoading();
     int64_t toggleChatIsPinned(int64_t chatId, bool isPinned);
     int64_t setPinnedChats(const std::vector<int64_t> &chatIds);
 
@@ -394,7 +407,7 @@ private:
     // --- request plumbing ------------------------------------------------
     Json sendOptions(const SendOptions &opts, int32_t sendingId);
     Json formattedText(const std::string &text);
-    Json messageThreadTopic();  // messageTopicThread{0} for normal chats
+    Json messageTopic(int64_t threadId);  // null when threadId == 0
     Json inputReplyTo(int64_t messageId);
     Json inputPhotoContent(const std::string &path,
                            const std::string &caption);
@@ -441,6 +454,22 @@ private:
     std::map<int64_t, AlbumRecord> albums_;  // albumId -> record
     int64_t nextAlbumId_ = 1;
     std::map<std::string, bool> modifyRequests_;  // in-flight edits/deletes
+    // loadChats pagination state per list (main / archive).
+    bool loadChatsInFlightMain_ = false;
+    bool loadChatsInFlightArchive_ = false;
+    bool chatsLoadedMain_ = false;     // 404 received: list complete
+    bool chatsLoadedArchive_ = false;
+    int64_t loadChatsPage(bool archive, int limit);
 };
+
+// Request builders (free functions so tests can pin the wire shape).
+// loadChats(chat_list, limit); archive=false -> chatListMain.
+Json loadChatsRequest(bool archive, int limit);
+// topic_id value: null for no topic (td_api.tl: "pass null if none" /
+// "pass null to search for messages in all topics"); a real thread id
+// becomes messageTopicThread. Sending messageTopicThread{0} made
+// TDLib reject searchChatMessages (stuck shared-media spinner,
+// live-verified 16 Dec 2026).
+Json messageTopicJson(int64_t threadId);
 
 }  // namespace telim
