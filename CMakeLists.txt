@@ -193,6 +193,14 @@ if(BUILD_TESTING)
     target_compile_options(test_foundation PRIVATE -Wall -Wextra)
     add_test(NAME foundation COMMAND test_foundation)
 
+    add_executable(test_fixes tests/test_fixes.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp
+                   src/apiwrap/api_wrap.cpp src/tdlib_client.cpp)
+    target_include_directories(test_fixes PRIVATE src)
+    target_compile_options(test_fixes PRIVATE -Wall -Wextra)
+    add_test(NAME fixes COMMAND test_fixes)
+
     add_executable(test_fluid tests/test_fluid.cpp
                    src/ui/fluid/layout.cpp src/ui/fluid/state.cpp)
     target_include_directories(test_fluid PRIVATE src)

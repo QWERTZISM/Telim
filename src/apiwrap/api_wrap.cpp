@@ -123,10 +123,22 @@ Json ApiWrap::formattedText(const std::string &text) {
     return f;
 }
 
-Json ApiWrap::messageThreadTopic() {
+Json messageTopicJson(int64_t threadId) {
+    if (threadId == 0) return Json();  // null: no topic
     Json t = obj("messageTopicThread");
-    t.set("message_thread_id", Json::makeInt(0));
+    t.set("message_thread_id", Json::makeInt(threadId));
     return t;
+}
+
+Json ApiWrap::messageTopic(int64_t threadId) {
+    return messageTopicJson(threadId);
+}
+
+Json loadChatsRequest(bool archive, int limit) {
+    Json req = obj("loadChats");
+    req.set("chat_list", obj(archive ? "chatListArchive" : "chatListMain"));
+    req.set("limit", Json::makeInt(limit));
+    return req;
 }
 
 Json ApiWrap::inputReplyTo(int64_t messageId) {
@@ -215,9 +227,33 @@ void ApiWrap::forgetSend(int32_t sendingId) {
 }
 
 // ---------------------------------------------------------------- dialogs
-int64_t ApiWrap::requestChats() { return requestMoreChats(100); }
+int64_t ApiWrap::loadChatsPage(bool archive, int limit) {
+    bool &inFlight =
+        archive ? loadChatsInFlightArchive_ : loadChatsInFlightMain_;
+    bool done = archive ? chatsLoadedArchive_ : chatsLoadedMain_;
+    if (done || inFlight) return 0;
+    inFlight = true;
+    int64_t extra = td_.send(loadChatsRequest(archive, limit));
+    pending_[extra] = archive ? "loadchats:archive" : "loadchats:main";
+    return extra;
+}
+
+void ApiWrap::resetChatLoading() {
+    loadChatsInFlightMain_ = loadChatsInFlightArchive_ = false;
+    chatsLoadedMain_ = chatsLoadedArchive_ = false;
+}
+
+int64_t ApiWrap::requestChats() {
+    // Page in the full main + archive lists; each Ok response chains
+    // the next page (handleUpdates) until TDLib's 404 marks the list
+    // complete. getChats surfaces the already-local subset at once.
+    loadChatsPage(false, 100);
+    loadChatsPage(true, 100);
+    return requestMoreChats(100);
+}
 
 int64_t ApiWrap::requestMoreChats(int limit) {
+    loadChatsPage(false, 100);
     Json list = obj("chatListMain");
     Json req = obj("getChats");
     req.set("chat_list", std::move(list));
@@ -528,7 +564,7 @@ int64_t ApiWrap::searchChatMessages(int64_t chatId, const std::string &query,
                                     int64_t fromMessageId, int limit) {
     Json req = obj("searchChatMessages");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("query", Json::makeStr(query));
     req.set("sender_id", Json());
     req.set("from_message_id", Json::makeInt(fromMessageId));
@@ -571,7 +607,7 @@ int64_t ApiWrap::getChatMessageCalendar(int64_t chatId,
                                         int64_t fromMessageId) {
     Json req = obj("getChatMessageCalendar");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("filter", obj(filterType.c_str()));
     req.set("from_message_id", Json::makeInt(fromMessageId));
     return td_.send(req);
@@ -664,7 +700,7 @@ int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
     content.set("clear_draft", Json::makeBool(opts.clearDraft));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());
@@ -685,7 +721,7 @@ int64_t ApiWrap::sendFile(int64_t chatId, const std::string &path,
                            : inputDocumentContent(path, caption);
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());
@@ -743,7 +779,7 @@ int64_t ApiWrap::sendAlbum(int64_t chatId,
         contents.push(it.content);
     Json req = obj("sendMessageAlbum");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, randomSendingId()));
     req.set("input_message_contents", std::move(contents));
@@ -777,7 +813,7 @@ int64_t ApiWrap::forwardMessages(int64_t chatId, int64_t fromChatId,
     for (int64_t id : messageIds) ids.push(Json::makeInt(id));
     Json req = obj("forwardMessages");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("from_chat_id", Json::makeInt(fromChatId));
     req.set("message_ids", std::move(ids));
     req.set("options", sendOptions(opts, randomSendingId()));
@@ -933,7 +969,7 @@ int64_t ApiWrap::sendSticker(int64_t chatId, int32_t fileId,
     content.set("emoji", Json::makeStr(emoji));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("reply_to", inputReplyTo(0));
     req.set("options", sendOptions(SendOptions(), echo.sendingId));
     req.set("reply_markup", Json());
@@ -961,7 +997,7 @@ int64_t ApiWrap::sendAnimation(int64_t chatId, int32_t fileId) {
     content.set("has_spoiler", Json::makeBool(false));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("reply_to", inputReplyTo(0));
     req.set("options", sendOptions(SendOptions(), echo.sendingId));
     req.set("reply_markup", Json());
@@ -977,7 +1013,7 @@ int64_t ApiWrap::sendChatAction(int64_t chatId, const std::string &actionType,
         action.set("progress", Json::makeInt(progress));
     Json req = obj("sendChatAction");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("business_connection_id", Json::makeStr(""));
     req.set("action", std::move(action));
     return td_.send(req);
@@ -1002,7 +1038,7 @@ int64_t ApiWrap::setChatDraftMessage(int64_t chatId, const std::string &text,
     draft.set("suggested_post_info", Json());
     Json req = obj("setChatDraftMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageThreadTopic());
+    req.set("topic_id", messageTopic(0));
     req.set("draft_message", std::move(draft));
     return td_.send(req);
 }
@@ -1119,7 +1155,32 @@ void ApiWrap::handleErrorResponse(const Json &error) {
     if (pit != pending_.end()) {
         std::string tag = pit->second;
         pending_.erase(pit);
-        if (tag.rfind("album:", 0) == 0) {
+        if (tag.rfind("loadchats:", 0) == 0) {
+            // 404 = every chat in the list is loaded (td_api.tl
+            // loadChats): completion, not an error state. Any other
+            // error just clears in-flight so scrolling can retry.
+            bool archive = tag == "loadchats:archive";
+            if (archive)
+                loadChatsInFlightArchive_ = false;
+            else
+                loadChatsInFlightMain_ = false;
+            if (fieldInt(error, "code") == 404) {
+                if (archive)
+                    chatsLoadedArchive_ = true;
+                else
+                    chatsLoadedMain_ = true;
+            }
+        } else if (tag.rfind("shared:", 0) == 0) {
+            // Mark the tab loaded-with-error so the inspector shows
+            // an honest error instead of spinning forever; switching
+            // tab/chat re-requests (main.cpp guard).
+            size_t c1 = tag.find(':', 7);
+            if (c1 != std::string::npos) {
+                int64_t chatId = std::stoll(tag.substr(7, c1 - 7));
+                int tab = std::stoi(tag.substr(c1 + 1));
+                session_.applySharedMediaError(chatId, tab, message);
+            }
+        } else if (tag.rfind("album:", 0) == 0) {
             int64_t albumId = std::stoll(tag.substr(6));
             auto ait = albums_.find(albumId);
             if (ait != albums_.end()) {
@@ -1626,8 +1687,20 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
                 session_.addSavedTopic(profile::savedTopicFromTl(*topic));
         } else if (t == "ok") {
             auto it = pending_.find(ex);
-            if (it != pending_.end() && it->second == "savedtopics")
+            if (it != pending_.end() &&
+                it->second.rfind("loadchats:", 0) == 0) {
+                bool archive = it->second == "loadchats:archive";
+                pending_.erase(it);
+                if (archive)
+                    loadChatsInFlightArchive_ = false;
+                else
+                    loadChatsInFlightMain_ = false;
+                // More may remain (TDLib may load fewer than the
+                // limit): chain the next page until the 404.
+                loadChatsPage(archive, 100);
+            } else if (it != pending_.end() && it->second == "savedtopics") {
                 pending_.erase(it);  // topics arrive via updates
+            }
         }
         // "error" responses are handled above; authorization updates are
         // consumed by TdClient; everything else is ignored in this

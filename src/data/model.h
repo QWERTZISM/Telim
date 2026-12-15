@@ -751,8 +751,14 @@ public:
     // SharedMediaUpdated. The messages are parsed with messageFromTl,
     // so their Message::media is populated.
     void applySharedMedia(int64_t chatId, int tab, const Json &messages);
+    // A failed shared-media search: the tab counts as loaded (the
+    // inspector shows the error, not an endless spinner) until a
+    // successful applySharedMedia replaces it.
+    void applySharedMediaError(int64_t chatId, int tab,
+                               const std::string &error);
     const std::vector<Message> &sharedMedia(int64_t chatId, int tab) const;
     bool sharedMediaLoaded(int64_t chatId, int tab) const;
+    std::string sharedMediaError(int64_t chatId, int tab) const;
 
     // --- options / premium limits --------------------------------------
     void applyOption(const std::string &name, const Json &value);
@@ -829,6 +835,7 @@ private:
     std::map<int32_t, FileProgress> fileProgress_;
     // chatId -> tab -> messages (shared-media search results)
     std::map<int64_t, std::map<int, std::vector<Message>>> sharedMedia_;
+    std::map<int64_t, std::map<int, std::string>> sharedMediaErrors_;
     // Profiles / members / statistics (info/ + statistics/ tranche).
     std::map<int64_t, PeerFull> peerFull_;
     std::map<int64_t, std::vector<Member>> members_;

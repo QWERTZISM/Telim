@@ -60,6 +60,7 @@ struct FluidInspectorData {
     };
     const std::vector<SharedMediaEntry> *sharedMedia = nullptr;
     bool sharedMediaLoading = false;  // request in flight, no data yet
+    std::string sharedMediaError;     // loaded-with-error ("" = none)
     int64_t clickedSharedMediaId = 0;  // set by the draw on click
 };
 

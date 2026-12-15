@@ -551,21 +551,27 @@ void parseTlFile(Message::Media &md, const Json &file) {
     md.fileId = (int32_t)fieldInt(file, "id");
     md.size = fieldInt(file, "size");
     md.expectedSize = fieldInt(file, "expected_size");
-    md.downloadedSize = fieldInt(file, "downloaded_size");
-    md.isDownloadingActive = fieldBool(file, "is_downloading_active");
-    md.isDownloadingCompleted =
-        fieldBool(file, "is_downloading_completed");
-    md.isUploadingActive = fieldBool(file, "is_uploading_active");
+    // downloaded_size / is_downloading_* live in file.local
+    // (localFile, td_api.tl:325), is_uploading_active in file.remote
+    // (remoteFile, td_api.tl:338) — reading them off `file` itself
+    // always yielded 0/false, so downloads never showed progress or
+    // completion (live-verified 16 Dec 2026).
     const Json *local = file.find("local");
     if (local && local->isObject()) {
         md.localPath = fieldStr(*local, "path");
         md.downloadedPrefixSize = fieldInt(*local, "downloaded_prefix_size");
-        md.isLocal = !md.localPath.empty() &&
-                     fieldBool(*local, "is_downloading_completed");
+        md.downloadedSize = fieldInt(*local, "downloaded_size");
+        md.isDownloadingActive =
+            fieldBool(*local, "is_downloading_active");
+        md.isDownloadingCompleted =
+            fieldBool(*local, "is_downloading_completed");
+        md.isLocal = !md.localPath.empty() && md.isDownloadingCompleted;
     }
     const Json *remote = file.find("remote");
-    if (remote && remote->isObject())
+    if (remote && remote->isObject()) {
         md.remoteId = fieldStr(*remote, "id");
+        md.isUploadingActive = fieldBool(*remote, "is_uploading_active");
+    }
 }
 
 void parseTlThumbnail(Message::Media &md, const Json &thumb) {
@@ -575,10 +581,12 @@ void parseTlThumbnail(Message::Media &md, const Json &thumb) {
     if (!f || !f->isObject()) return;
     md.thumbFileId = (int32_t)fieldInt(*f, "id");
     md.thumbSize = fieldInt(*f, "size");
-    md.thumbDownloaded = fieldBool(*f, "is_downloading_completed");
     const Json *local = f->find("local");
-    if (local && local->isObject())
+    if (local && local->isObject()) {
         md.thumbLocalPath = fieldStr(*local, "path");
+        md.thumbDownloaded =
+            fieldBool(*local, "is_downloading_completed");
+    }
 }
 
 // Pick a photoSize from a photo object: largest by area for the main
@@ -626,11 +634,12 @@ void parseMedia(Message &out, const Json &content) {
                 md.thumbHeight = (int)fieldInt(*small, "height");
                 md.thumbFileId = (int32_t)fieldInt(*f, "id");
                 md.thumbSize = fieldInt(*f, "size");
-                md.thumbDownloaded =
-                    fieldBool(*f, "is_downloading_completed");
                 const Json *local = f->find("local");
-                if (local && local->isObject())
+                if (local && local->isObject()) {
                     md.thumbLocalPath = fieldStr(*local, "path");
+                    md.thumbDownloaded =
+                        fieldBool(*local, "is_downloading_completed");
+                }
             }
         }
     } else if (t == "messageVideo") {
@@ -1394,17 +1403,22 @@ void Session::applyFileUpdate(const Json &updateFile) {
     FileProgress fp;
     fp.fileId = (int32_t)fieldInt(*file, "id");
     fp.size = fieldInt(*file, "size");
-    fp.downloadedSize = fieldInt(*file, "downloaded_size");
-    fp.isDownloadingActive = fieldBool(*file, "is_downloading_active");
-    fp.isDownloadingCompleted =
-        fieldBool(*file, "is_downloading_completed");
-    fp.isUploadingActive = fieldBool(*file, "is_uploading_active");
+    // Same field levels as parseTlFile: download state in file.local,
+    // upload state in file.remote (td_api.tl:325,338,346).
     const Json *local = file->find("local");
     if (local && local->isObject()) {
         fp.localPath = fieldStr(*local, "path");
         fp.downloadedPrefixSize =
             fieldInt(*local, "downloaded_prefix_size");
+        fp.downloadedSize = fieldInt(*local, "downloaded_size");
+        fp.isDownloadingActive =
+            fieldBool(*local, "is_downloading_active");
+        fp.isDownloadingCompleted =
+            fieldBool(*local, "is_downloading_completed");
     }
+    const Json *remote = file->find("remote");
+    if (remote && remote->isObject())
+        fp.isUploadingActive = fieldBool(*remote, "is_uploading_active");
     fileProgress_[fp.fileId] = fp;
     // Mirror the progress into any loaded message carrying this file so
     // history rows and the viewer can read it from the model.
@@ -1444,8 +1458,24 @@ void Session::applySharedMedia(int64_t chatId, int tab,
             if (msg.id != 0) list.push_back(std::move(msg));
         }
     }
+    sharedMediaErrors_[chatId].erase(tab);
     bus_.publish(
         Event{EventType::SharedMediaUpdated, chatId, tab, 0, ""});
+}
+
+void Session::applySharedMediaError(int64_t chatId, int tab,
+                                    const std::string &error) {
+    sharedMediaErrors_[chatId][tab] =
+        error.empty() ? "Request failed" : error;
+    bus_.publish(
+        Event{EventType::SharedMediaUpdated, chatId, tab, 0, ""});
+}
+
+std::string Session::sharedMediaError(int64_t chatId, int tab) const {
+    auto it = sharedMediaErrors_.find(chatId);
+    if (it == sharedMediaErrors_.end()) return "";
+    auto jt = it->second.find(tab);
+    return jt == it->second.end() ? "" : jt->second;
 }
 
 const std::vector<Message> &Session::sharedMedia(int64_t chatId,
@@ -1459,8 +1489,11 @@ const std::vector<Message> &Session::sharedMedia(int64_t chatId,
 
 bool Session::sharedMediaLoaded(int64_t chatId, int tab) const {
     auto it = sharedMedia_.find(chatId);
-    if (it == sharedMedia_.end()) return false;
-    return it->second.find(tab) != it->second.end();
+    if (it != sharedMedia_.end() &&
+        it->second.find(tab) != it->second.end())
+        return true;
+    // Loaded-with-error counts as loaded: no endless spinner.
+    return !sharedMediaError(chatId, tab).empty();
 }
 
 // ---------------------------------------------------------------- options
@@ -1514,6 +1547,8 @@ void Session::clear() {
     statistics_.clear();
     savedTopics_.clear();
     secretChats_.clear();
+    sharedMedia_.clear();
+    sharedMediaErrors_.clear();
     myUserId_ = 0;
     isPremium_ = false;
     stealth_ = StealthMode{};
