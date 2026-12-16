@@ -182,6 +182,7 @@ struct HistoryState {
         bool draggingThumb = false;
         float dragOffset = 0;
         int64_t menuMessageId = 0;  // message under the last right click
+        int menuFrames = 0;         // frames since the menu opened
         // Per-row layout cache (row key -> layout); opaque, owned by
         // history_view.cpp.
         std::shared_ptr<void> cache;

@@ -4180,6 +4180,9 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     g_historyState.gifTab = &g_gifTab;
     // TELIM_DEBUG_HISTORY_CORE: drive the view a few frames in, once
     // the list has a size.
+    // CUI only redraws on input, so the driver asks for its own frames.
+    if (!g_debugHistoryCore.empty() && g_debugHistoryFrames < 5)
+        cui_request_redraw(ui);
     if (!g_debugHistoryCore.empty() && ++g_debugHistoryFrames == 5) {
         namespace hl = telim::history_list;
         if (g_debugHistoryCore == "select") {

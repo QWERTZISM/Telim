@@ -36,6 +36,7 @@ constexpr float kSenderCorner = 4;
 constexpr float kGroupGap = 3;      // between bubbles of one group
 constexpr float kBlockGap = 10;     // between groups
 constexpr float kTextSize = 14;
+constexpr float kContextMenuWidth = 220;  // Fluid menu width (as drawPopoverMenu)
 constexpr float kLineH = 20;        // 14 * ~1.45
 constexpr float kNameSize = 13;
 constexpr float kMetaSize = 11;
@@ -954,6 +955,18 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
     // ---- canvas (rect = last frame's layout)
     PaintArgs args{&cache};
     cache.wheelId = cui_make_id(ui, "history-wheel");
+    // The canvas sits in a stack so the message menu's width probe
+    // (below) overlays it instead of taking a row of the column. The
+    // stack closes when this function returns, after the menu.
+    cui_box stackBox{};
+    stackBox.dir = CUI_STACK;
+    stackBox.width = CUI_FILL;
+    stackBox.height = CUI_FILL;
+    cui_box_begin(ui, &stackBox);
+    struct StackEnd {
+        cui_ctx *ui;
+        ~StackEnd() { cui_box_end(ui); }
+    } stackEnd{ui};
     cui_canvas_result res = cui_canvas(ui, "history-canvas", CUI_FILL, CUI_FILL,
                                        paintList, &args, sizeof args);
     // A right click opens the message menu (drawn right after the
@@ -1026,7 +1039,10 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
     const bool clicked = res.hovered && cui_mouse_clicked(ui, CUI_MOUSE_LEFT);
     const bool rightClicked = res.hovered && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT);
     bool clickConsumed = false;
-    if (rightClicked) view.menuMessageId = 0;  // set below from the hit
+    if (rightClicked) {
+        view.menuMessageId = 0;  // set below from the hit
+        view.menuFrames = 0;
+    }
     // Scrollbar (overlay, right edge).
     float thumbH = 0, thumbY = 0;
     const bool scrollable = total > listViewport + 1;
@@ -1103,6 +1119,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
             if (view.list.heightAt(i) != h0) changed = true;
         }
         if (!changed && before == view.list.totalHeight()) break;
+        cui_request_redraw(ui);
         scrollTop = hl::resolveAnchor(view.list, a, listViewport, scrollTop);
     }
     total = view.list.totalHeight();
@@ -1346,6 +1363,12 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
         view.newerAt = now;
     }
 
+    // CUI redraws on input only: keep frames coming while a jump, a
+    // page or a re-measure is still settling.
+    if (state.jump.target != 0 || action.pageDirection >= 0 || jumped ||
+        userScrolled || view.olderSerial != -1 || view.newerSerial != -1)
+        cui_request_redraw(ui);
+
     // ---- keep the anchor for the next frame
     view.scrollTop = scrollTop;
     // All visible rows are measured now, so "at the bottom" is real.
@@ -1365,6 +1388,13 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
         if (const data::Message *mm = findMessageInWindow(chat, view.menuMessageId)) {
             telim::menu::Menu menu =
                 telim::menu::messageContextMenu(*mm, mm->mine, hl::canCopyLink(chat));
+            // A CUI context menu is at least as wide as its anchor (the
+            // whole canvas). It must anchor on the canvas on the frame
+            // the right click opens it; on later frames a 220px probe
+            // becomes the anchor, so the menu keeps the Fluid width.
+            if (view.menuFrames++ > 0 && !rightClicked)
+                cui_canvas(ui, "history-menu-width", CUI_PX(kContextMenuWidth),
+                           CUI_PX(0), nullptr, nullptr, 0);
             int chosen = telim::menu::drawContextMenu(ui, "history-msg-menu", menu);
             if (chosen != 0) {
                 action.contextMenuMessageId = mm->id;
