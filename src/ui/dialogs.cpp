@@ -13,6 +13,7 @@
 #include "tdlib_client.h"
 #include "ui/fluid/widgets.h"
 #include "ui/fluid_assets.h"
+#include "ui/chat_actions.h"
 #include "ui/menu.h"
 
 namespace telim::dialogs {
@@ -59,44 +60,36 @@ void text(cui_ctx *ui, const char *s, cui_font font, float size,
     cui_text_ex(ui, s, &o);
 }
 
-// One chat row, 62px comfortable / 56px compact (dialogs.md §2.2:
-// dialog row 62px; Fluid's own row is 68px — this tranche follows the
-// note's 62px). Avatar 44/36, name + time, preview + badge. Returns
-// true when the row was clicked. Typing replaces the preview line
-// (dialogs.md §4.1); mentions get their own "@N" marker next to the
-// badge because the model keeps them as a separate counter
-// (dialogs.md §2.2 badge icons; data.md §4.3 four counters).
-bool drawDialogRow(cui_ctx *ui, const data::Chat &chat, bool selected,
-                   bool compact) {
-    const float rowH = compact ? 56.0f : 62.0f;
+// One flat chat row (Fluid "Chat row": 68px comfortable / 56px
+// compact, avatar 44 / 36, 12px selection radius, no card). Typing
+// replaces the preview line (dialogs.md §4.1); mentions get their own
+// "@N" marker next to the badge because the model keeps them as a
+// separate counter (data.md §4.3); a manual unread mark with no unread
+// messages shows an accent dot; muted chats get a mute mark after the
+// name and a grey badge; a pinned chat with nothing unread shows the
+// pin mark where the badge would be (fluid-light.png).
+fluid::FluidRowHit drawDialogRow(cui_ctx *ui, const data::Chat &chat,
+                                 bool selected, bool compact,
+                                 cui_id clipId) {
+    const float rowH = compact ? 56.0f : 68.0f;
     const float avatarSize = compact ? 36.0f : 44.0f;
-    cui_card_opts co{};
-    co.width = CUI_FILL;
-    co.height = CUI_PX(rowH);
-    co.hoverable = true;
-    co.selected = selected;
-    co.pad = 8;
-    co.gap = 10;
-    bool clicked = cui_card_begin(ui, &co);
-    cui_box row{};
-    row.dir = CUI_ROW;
-    row.gap = 10;
-    row.width = CUI_FILL;
-    row.height = CUI_FILL;
-    row.align = CUI_ALIGN_CENTER;
-    cui_row_begin(ui, &row);
+    const bool dark = telim::fluid_assets::dark_theme(ui);
+    const bool muted = chat.mute == data::Chat::Mute::Muted;
+    fluid::FluidRowHit hit =
+        fluid::fluid_flat_row_begin(ui, "dialog-row", rowH, selected, clipId);
     cui_avatar_opts ao{};
     ao.size = avatarSize;
     ao.status = chat.status == "online" ? "online" : nullptr;
     cui_avatar_ex(ui, chat.title.c_str(), &ao);
     cui_box c2{};
     c2.width = CUI_FILL;
-    c2.gap = 2;
+    c2.gap = compact ? 1 : 3;
     cui_column_begin(ui, &c2);
     cui_box r2{};
     r2.dir = CUI_ROW;
     r2.width = CUI_FILL;
-    r2.gap = 8;
+    r2.gap = 4;
+    r2.align = CUI_ALIGN_CENTER;
     cui_row_begin(ui, &r2);
     // Secret chats (TDLib-only; Desktop has none) are marked distinctly:
     // "[Secret] " prefixes the title. The CUI font has no lock glyph /
@@ -105,59 +98,96 @@ bool drawDialogRow(cui_ctx *ui, const data::Chat &chat, bool selected,
     // chat header (see draw_chat_view in main.cpp).
     std::string displayTitle = chat.title;
     if (chat.isSecret()) displayTitle = "[Secret] " + displayTitle;
-    text(ui, displayTitle.c_str(),
-         chat.unread > 0 ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 14,
-         CUI_COLOR_FOREGROUND, true, CUI_FILL);
-    text(ui, chat.lastTime.c_str(), CUI_FONT_BODY, 11,
-         CUI_COLOR_TEXT_MUTED, true, CUI_FIT);
+    cui_text_opts tt{};
+    tt.font = CUI_FONT_MEDIUM;
+    tt.size = 14;
+    tt.color = CUI_COLOR_FOREGROUND;
+    tt.nowrap = true;
+    cui_text_ex(ui, displayTitle.c_str(), &tt);
+    if (muted) {
+        if (cui_texture mt = telim::fluid_assets::icon_texture(ui, "mute", dark)) {
+            cui_image_opts io{};
+            io.width = CUI_PX(14);
+            io.height = CUI_PX(14);
+            io.tint = CUI_COLOR_TEXT_MUTED;
+            cui_image_ex(ui, mt, &io);
+        }
+    }
+    cui_spacer(ui);
+    text(ui, chat.lastTime.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_MUTED,
+         true, CUI_FIT);
     cui_box_end(ui);
     cui_box r3{};
     r3.dir = CUI_ROW;
     r3.width = CUI_FILL;
-    r3.gap = 8;
+    r3.gap = 6;
     r3.align = CUI_ALIGN_CENTER;
     cui_row_begin(ui, &r3);
     std::string preview = dialogPreviewText(chat);
-    text(ui, preview.c_str(), CUI_FONT_BODY, 12,
+    text(ui, preview.c_str(), CUI_FONT_BODY, 13,
          chat.typing ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY, true,
          CUI_FILL);
     if (chat.unreadMentions > 0) {
         char mention[24];
         std::snprintf(mention, sizeof mention, "@%d", chat.unreadMentions);
-        text(ui, mention, CUI_FONT_MEDIUM, 11, CUI_COLOR_ACCENT, true,
+        text(ui, mention, CUI_FONT_MEDIUM, 12, CUI_COLOR_ACCENT, true,
              CUI_FIT);
     }
+    // Muted chats get a grey badge (dialogs.md §2.2: "muted grey when
+    // the chat is muted").
+    const cui_tone tone = muted ? CUI_TONE_NEUTRAL : CUI_TONE_ACCENT;
     if (chat.unread > 0) {
         char badge[16];
-        std::snprintf(badge, sizeof badge, "%d", chat.unread);
+        if (chat.unread > 999)
+            std::snprintf(badge, sizeof badge, "999+");
+        else
+            std::snprintf(badge, sizeof badge, "%d", chat.unread);
         cui_badge_opts bo{};
-        // Muted chats get a grey badge (dialogs.md §2.2: "muted grey
-        // when the chat is muted").
-        bo.tone = chat.mute == data::Chat::Mute::Muted
-                      ? CUI_TONE_NEUTRAL
-                      : CUI_TONE_ACCENT;
-        bo.solid = true;
+        bo.tone = tone;
+        // Muted: the soft grey pill (a solid neutral badge renders
+        // near-black); unmuted: the solid accent pill.
+        bo.solid = !muted;
         bo.size = CUI_SIZE_SM;
         cui_badge_ex(ui, badge, &bo);
+    } else if (chat.markedUnread) {
+        // Marked as unread with nothing unread: an empty dot badge
+        // (toggleChatIsMarkedAsUnread), the same tone rules.
+        cui_box dot{};
+        dot.width = CUI_PX(10);
+        dot.height = CUI_PX(10);
+        dot.radius = 5;
+        dot.bg = muted ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_ACCENT;
+        cui_box_begin(ui, &dot);
+        cui_box_end(ui);
+    } else if (chat.pinned && chat.unreadMentions == 0) {
+        if (cui_texture pt = telim::fluid_assets::icon_texture(ui, "pin", dark)) {
+            cui_image_opts io{};
+            io.width = CUI_PX(14);
+            io.height = CUI_PX(14);
+            io.tint = CUI_COLOR_TEXT_MUTED;
+            cui_image_ex(ui, pt, &io);
+        }
     }
     cui_box_end(ui);
     cui_box_end(ui);  // c2
-    cui_box_end(ui);  // row
-    cui_card_end(ui);
-    return clicked;
+    fluid::fluid_flat_row_end(ui);
+    return hit;
 }
 
-// The row context menu. The full menu::chatContextMenu is rendered
-// here — the row is the anchor (cui_context_menu_begin opens on
-// right-click over the row just drawn), so the menu is built where the
-// click happened, not in main.cpp after the fact. The chosen action is
-// returned for main.cpp to execute; nothing is executed here. The
-// Archive item inside chatContextMenu is DISABLED (TODO(P2): verify
-// against a newer TDLib — no archive function in td_api.tl 1.8.71).
-void drawRowMenu(cui_ctx *ui, const data::Chat &chat, DialogsAction &action) {
-    std::string menuId = "dialog-row-" + std::to_string(chat.id);
-    telim::menu::Menu menu = telim::menu::chatContextMenu(chat);
-    int chosen = telim::menu::drawMenu(ui, menuId.c_str(), menu);
+// The row menu: right-click on the row opens menu::chatContextMenu as a
+// popover (the flat row is not a CUI interactive node, so
+// cui_context_menu_begin cannot anchor to it — same approach as
+// history/'s bubbles). The pinned Move up/down rows get their context
+// from the Session. The chosen action is returned for main.cpp to
+// execute; nothing is executed here.
+void drawRowMenu(cui_ctx *ui, const data::Session &session,
+                 const data::Chat &chat, bool open, DialogsAction &action) {
+    std::string menuId = "dialog-row-pop-" + std::to_string(chat.id);
+    if (open) cui_popover_open(ui, menuId.c_str());
+    if (!open && !cui_popover_is_open(ui, menuId.c_str())) return;
+    telim::menu::Menu menu = telim::menu::chatContextMenu(
+        chat, telim::chat_actions::menuContextFor(session, chat));
+    int chosen = telim::menu::drawPopoverMenu(ui, menuId.c_str(), menu);
     if (chosen != 0) {
         action.chatMenuAction = chosen;
         action.contextMenuChatId = chat.id;
@@ -181,6 +211,44 @@ std::string messageSnippet(const Json &m) {
 
 }  // namespace
 
+std::vector<std::string> dialogTabLabels(const data::Session &session) {
+    std::vector<std::string> labels = {"All", "Unread", "Groups", "Channels"};
+    for (const auto &kv : session.folders()) labels.push_back(kv.second.name);
+    return labels;
+}
+
+int dialogTabIndex(const data::Session &session, const DialogsState &state) {
+    if (state.folderId != 0) {
+        int i = 4;
+        for (const auto &kv : session.folders()) {
+            if (kv.first == state.folderId) return i;
+            i++;
+        }
+        // Unknown folder (deleted meanwhile): no folder tab is active,
+        // the type tab still is.
+    }
+    return static_cast<int>(state.tab);
+}
+
+void applyDialogTabClick(const data::Session &session, DialogsState &state,
+                         int index) {
+    if (index < 0) return;
+    if (index < 4) {
+        state.tab = static_cast<DialogsTab>(index);
+        state.folderId = 0;
+        return;
+    }
+    int i = 4;
+    for (const auto &kv : session.folders()) {
+        if (i == index) {
+            state.folderId = kv.first;
+            state.tab = DialogsTab::All;
+            return;
+        }
+        i++;
+    }
+}
+
 void setDialogsQuery(DialogsState &state, const std::string &query) {
     state.query = query;
     std::snprintf(state.searchBuf, sizeof state.searchBuf, "%s",
@@ -190,7 +258,7 @@ void setDialogsQuery(DialogsState &state, const std::string &query) {
 bool chatMatchesTab(const data::Chat &chat, DialogsTab tab) {
     switch (tab) {
         case DialogsTab::All: return true;
-        case DialogsTab::Unread: return chat.unread > 0;
+        case DialogsTab::Unread: return telim::menu::chatHasUnread(chat);
         case DialogsTab::Groups: return chat.kind == "Group";
         case DialogsTab::Channels: return chat.kind == "Channel";
     }
@@ -239,6 +307,7 @@ std::vector<const data::Chat *> visibleChats(const data::Session &session,
     for (const data::Chat &chat : session.chats()) {
         // Archive rule: normally archived chats live behind the band;
         // with showArchiveOnly (rail Archive filter) they ARE the list.
+        if (chat.removedFromLists) continue;  // deleted / left (order 0)
         if (state.showArchiveOnly ? !chat.archived : chat.archived)
             continue;
         if (!state.kindFilter.empty() && chat.kind != state.kindFilter)
@@ -256,7 +325,7 @@ std::vector<const data::Chat *> archivedChats(const data::Session &session,
                                               const DialogsState &state) {
     std::vector<const data::Chat *> out;
     for (const data::Chat &chat : session.chats()) {
-        if (!chat.archived) continue;
+        if (!chat.archived || chat.removedFromLists) continue;
         if (!state.kindFilter.empty() && chat.kind != state.kindFilter)
             continue;
         if (!chatMatchesTab(chat, state.tab)) continue;
@@ -273,7 +342,7 @@ std::vector<const data::Chat *> archivedChats(const data::Session &session,
 int archivedUnreadTotal(const data::Session &session) {
     int total = 0;
     for (const data::Chat &chat : session.chats())
-        if (chat.archived) total += chat.unread;
+        if (chat.archived && !chat.removedFromLists) total += chat.unread;
     return total;
 }
 
@@ -299,62 +368,43 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
     if (state.query != std::string(state.searchBuf))
         std::snprintf(state.searchBuf, sizeof state.searchBuf, "%s",
                       state.query.c_str());
-    cui_input_opts so{};
-    so.placeholder = "Search chats";
-    so.size = CUI_SIZE_SM;
-    so.autofocus = state.focusSearch;
-    cui_search_ex(ui, "dialogs-search", state.searchBuf,
-                  sizeof state.searchBuf, &so);
+    fluid::fluid_search_field(ui, "dialogs-search", state.searchBuf,
+                              sizeof state.searchBuf, "Search chats",
+                              "Ctrl K", state.focusSearch);
     state.focusSearch = false;
     state.query = state.searchBuf;
 
-    // Folder strip (dialogs.md §2.5): "All" + one tab per folder.
-    // Hidden while searching (dialogs.md §2.1 step 2) — the search
-    // already scopes the list.
-    if (!session.folders().empty() && state.query.empty()) {
-        cui_box frow{};
-        frow.dir = CUI_ROW;
-        frow.width = CUI_FILL;
-        frow.gap = 4;
-        frow.wrap = true;
-        cui_row_begin(ui, &frow);
-        {
-            cui_button_opts bo{};
-            bo.variant = CUI_BUTTON_GHOST;
-            bo.size = CUI_SIZE_SM;
-            bo.selected = state.folderId == 0;
-            if (cui_button_ex(ui, "All", &bo)) state.folderId = 0;
-        }
-        for (const auto &kv : session.folders()) {
-            cui_button_opts bo{};
-            bo.variant = CUI_BUTTON_GHOST;
-            bo.size = CUI_SIZE_SM;
-            bo.selected = state.folderId == kv.first;
-            if (cui_button_ex(ui, kv.second.name.c_str(), &bo))
-                state.folderId = kv.first;
-        }
-        cui_box_end(ui);
+    // One horizontally scrolling tab row (Fluid "Tabs": more tabs scroll
+    // rather than wrap): All / Unread / Groups / Channels, then one tab
+    // per chat folder (dialogs.md §2.5). Hidden while searching
+    // (dialogs.md §2.1 step 2) — the search already scopes the list.
+    if (state.query.empty()) {
+        std::vector<std::string> labels = dialogTabLabels(session);
+        std::vector<const char *> ptrs;
+        for (const std::string &l : labels) ptrs.push_back(l.c_str());
+        int clicked = fluid::fluid_scroll_tabs(ui, "dialogs-tabs", ptrs.data(),
+                                               (int)ptrs.size(),
+                                               dialogTabIndex(session, state));
+        applyDialogTabClick(session, state, clicked);
     }
 
-    // Tab bar: All / Unread / Groups / Channels.
-    const char *tabs[4] = {"All", "Unread", "Groups", "Channels"};
-    int activeTab = static_cast<int>(state.tab);
-    int clickedTab = fluid::fluid_tab_bar(ui, tabs, 4, activeTab);
-    if (clickedTab >= 0) state.tab = static_cast<DialogsTab>(clickedTab);
-
+    const cui_id listId = cui_make_id(ui, "dialogs-list");
     auto drawRow = [&](const data::Chat &chat) {
         cui_push_id_int(ui, (int)(chat.id & 0x7fffffff));
-        if (drawDialogRow(ui, chat, chat.id == selectedChatId, compact))
-            action.selectedChatId = chat.id;
-        drawRowMenu(ui, chat, action);
+        fluid::FluidRowHit hit = drawDialogRow(
+            ui, chat, chat.id == selectedChatId, compact, listId);
+        if (hit.clicked) action.selectedChatId = chat.id;
         cui_pop_id(ui);
+        // Outside the row's id scope, so "dialog-row-pop-<id>" is the
+        // same id main.cpp can open (TELIM_DEBUG_CHATLIST=menu).
+        drawRowMenu(ui, session, chat, hit.rightClicked, action);
     };
 
     cui_scroll_opts sc{};
     sc.id = "dialogs-list";
     sc.width = CUI_FILL;
     sc.height = CUI_FILL;
-    sc.gap = 4;
+    sc.gap = 0;  // flat rows touch; the hover/selection fill separates them
     cui_scroll_begin(ui, &sc);
 
     // Archive band (dialogs.md §2.3): a 37px bar at the top of the list

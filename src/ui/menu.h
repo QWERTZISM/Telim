@@ -16,10 +16,17 @@
 //     FillSendMenu): rows appear/disappear with the send type. The
 //     Telim send-options builder takes the same kind of flags.
 //
-// TDLib facts verified by grep against td_api.tl v1.8.71 (9 Dec 2026):
-//   * No archive function exists (no toggleChatIsArchived /
-//     setChatPosition). The Archive row is therefore DISABLED, with the
-//     reason in disabledReason() — see chatContextMenu().
+// TDLib facts verified by grep against td_api.tl (16 Dec 2026):
+//   * Archiving is `addChatToList chat_id chat_list:chatListArchive`
+//     and unarchiving the same call with chatListMain (TDLib removes
+//     the chat from the other list itself). An earlier note here said
+//     TDLib had no archive function because it looked for
+//     toggleChatIsArchived / setChatPosition; that was wrong — the
+//     Archive / Unarchive rows are live now (chat-list batch 1).
+//   * Mark as unread is toggleChatIsMarkedAsUnread; clear history and
+//     delete chat are deleteChatHistory (remove_from_chat_list, revoke);
+//     deleting a group/channel for everyone is deleteChat; leaving is
+//     leaveChat; pinned order is setPinnedChats.
 //   * Silent send / send-when-online / scheduling are messageSendOptions
 //     fields (disableNotification, messageSchedulingStateSendWhenOnline,
 //     messageSchedulingStateSendAtDate — td_api.tl:6876-6879, 14036).
@@ -71,6 +78,58 @@ enum class MenuAction {
     kTranslate = 26,  // translate one message (translate box, Boxes B)
     kUnpinAllMessages = 27,  // unpin all (boxes tail-A, pinned msg menu)
     kReportPhoto = 28,       // report chat photo (boxes tail-A, chat menu)
+    // Chat-list batch 1 (addChatToList, toggleChatIsMarkedAsUnread,
+    // deleteChatHistory, deleteChat, leaveChat, setPinnedChats).
+    kUnarchive = 29,
+    kMarkUnread = 30,
+    kClearHistory = 31,      // opens the clear-history confirmation
+    kDeleteChat = 32,        // opens the delete-chat confirmation
+    kLeaveChat = 33,         // opens the leave confirmation
+    kDeleteForEveryone = 34, // owner: delete the group/channel (confirm)
+    kMovePinnedUp = 35,      // pinned order: one place up (setPinnedChats)
+    kMovePinnedDown = 36,    // pinned order: one place down
+};
+
+// What the chat menu may offer for one chat, from its type and the
+// TDLib capability flags (chat.can_be_deleted_only_for_self /
+// can_be_deleted_for_all_users). Unavailable actions are omitted from
+// the menu, never shown as disabled buttons that would fail.
+//   * Private chats, bots, secret chats, Saved Messages: clear history
+//     and delete chat (deleteChatHistory). "Also delete for <name>" is
+//     offered only when can_be_deleted_for_all_users is set and the chat
+//     is a real two-person chat (not Saved Messages, not secret).
+//   * Groups: leave (leaveChat); clear history only when TDLib says the
+//     history can be deleted for self (basic groups); delete for
+//     everyone (deleteChat) only for the owner, i.e. when
+//     can_be_deleted_for_all_users is set.
+//   * Channels: leave; delete for everyone for the owner; no clear
+//     history (channels have no per-user history to clear).
+//   * Archive: every chat but Saved Messages (TDLib refuses to archive
+//     the self chat). Mark read/unread: every chat.
+// When TDLib sent neither capability flag (mock data, or an older chat
+// object), private chats still get delete-for-self, because
+// deleteChatHistory(revoke=false) is always allowed there.
+struct ChatActionRights {
+    bool canArchive = false;      // shows Archive (chat in Main)
+    bool canUnarchive = false;    // shows Unarchive (chat in Archive)
+    bool canMarkRead = false;     // something unread, or marked unread
+    bool canMarkUnread = false;   // nothing unread and not marked
+    bool canClearHistory = false;
+    bool canDeleteChat = false;   // private-type chats
+    bool canRevoke = false;       // "also delete for <name>" checkbox
+    bool canLeave = false;        // groups and channels
+    bool canDeleteForEveryone = false;  // owner: deleteChat
+};
+ChatActionRights chatActionRights(const data::Chat &chat);
+// True when any of the four unread counters is set or the chat is
+// marked as unread (the row shows a badge / dot).
+bool chatHasUnread(const data::Chat &chat);
+
+// Position context for the pinned-order rows, computed by the caller
+// from the visible pinned list (menu.h stays Session-free).
+struct ChatMenuContext {
+    bool canMovePinnedUp = false;
+    bool canMovePinnedDown = false;
 };
 
 struct MenuItem {
@@ -92,12 +151,17 @@ struct Menu {
 };
 
 // --- pure builders (no CUI) --------------------------------------------
-// Chat context menu (dialogs row right-click): Mute/Unmute (label flips
-// with chat.mute), Mark as read, Pin/Unpin (label flips with
-// chat.pinned), Archive. Archive is DISABLED: there is no archive
-// function in td_api.tl 1.8.71 — see the TODO(P2) comment on that item
-// and disabledReason().
-Menu chatContextMenu(const data::Chat &chat);
+// Chat context menu (dialogs row right-click), in this order:
+//   Mute… (opens the duration picker: 1h / 8h / 2d / 1w / forever /
+//   custom) or Unmute; Mark as read or Mark as unread; Pin / Unpin and,
+//   for a pinned chat, Move up / Move down (from `ctx`); Archive or
+//   Unarchive; Report photo (when reportable); then the destructive
+//   group: Clear history…, Delete chat…, Leave group/channel…, Delete
+//   group/channel for everyone…, Close secret chat — each only when
+//   chatActionRights() allows it. Every destructive row opens a
+//   confirmation; nothing is deleted from the menu itself.
+Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx);
+Menu chatContextMenu(const data::Chat &chat);  // ctx = {} (no move rows)
 
 // Message context menu: Reply, Forward, Copy text, Edit (only when
 // `mine` — the item is omitted, not disabled, for others' messages),

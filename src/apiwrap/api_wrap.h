@@ -38,11 +38,11 @@
 //
 // TDLib function names below were verified by grep against td_api.tl
 // v1.8.71 (9 Dec 2026). Gaps are marked UNVERIFIED, never invented:
-//   * No archive function (no toggleChatIsArchived / setChatPosition):
-//     archive state is read-only from updateChatPosition
-//     (chatListArchive). There is deliberately NO toggleChatArchived
-//     method here — the P2 archive action must verify against a newer
-//     TDLib first.
+//   * Archive / unarchive is addChatToList with chatListArchive /
+//     chatListMain (setChatArchived below). There is no
+//     toggleChatIsArchived / setChatPosition; an earlier note here read
+//     that as "no archive function", which was wrong (corrected in
+//     chat-list batch 1).
 //   * No migrateChat: group migration is server-automatic; no method.
 //   * No getChatDraftMessage: cloud drafts arrive via
 //     updateChatDraftMessage only; setChatDraftMessage is the only call.
@@ -186,8 +186,31 @@ public:
     }
     // Account switch / logout: forget pagination state.
     void resetChatLoading();
-    int64_t toggleChatIsPinned(int64_t chatId, bool isPinned);
-    int64_t setPinnedChats(const std::vector<int64_t> &chatIds);
+    int64_t toggleChatIsPinned(int64_t chatId, bool isPinned,
+                               bool archive = false);
+    int64_t setPinnedChats(const std::vector<int64_t> &chatIds,
+                           bool archive = false);
+    // Chat-list actions (batch 1). TDLib calls, all present in td_api.tl:
+    //   addChatToList (chatListArchive archives, chatListMain unarchives —
+    //   TDLib removes the chat from the other list itself),
+    //   toggleChatIsMarkedAsUnread, readAllChatReactions, deleteChat
+    //   (deletes the group/channel for every member; only when
+    //   chat.can_be_deleted_for_all_users). Clear history / delete chat
+    //   for private chats use deleteChatHistory below; leaving uses
+    //   leaveChat. The echo arrives as updateChatPosition /
+    //   updateChatIsMarkedAsUnread / updateChatReadInbox.
+    int64_t setChatArchived(int64_t chatId, bool archived);
+    int64_t toggleChatIsMarkedAsUnread(int64_t chatId, bool markedUnread);
+    int64_t readAllChatReactions(int64_t chatId);
+    int64_t readAllChatPollVotes(int64_t chatId);
+    int64_t deleteChat(int64_t chatId);
+    // Responses to the chat-list action requests above (and to
+    // deleteChatHistory / leaveChat / setPinnedChats / setChatMute when
+    // sent through trackChatAction): `ok` clears the in-flight modify
+    // key, `error` clears it too and leaves the server's message here
+    // for the caller to toast (then it sets the string back to "").
+    int64_t trackChatAction(int64_t extra, const std::string &modifyKey = "");
+    std::string lastChatActionError;
 
     // Mute a chat for `muteForSeconds` (0 = unmute, -1 = forever,
     // mapped to INT32_MAX). Uses setChatNotificationSettings
@@ -461,6 +484,8 @@ private:
     std::map<int64_t, AlbumRecord> albums_;  // albumId -> record
     int64_t nextAlbumId_ = 1;
     std::map<std::string, bool> modifyRequests_;  // in-flight edits/deletes
+    // @extra -> modify key ("" = none) for tracked chat-list actions.
+    std::map<int64_t, std::string> chatActionExtras_;
     // loadChats pagination state per list (main / archive).
     bool loadChatsInFlightMain_ = false;
     bool loadChatsInFlightArchive_ = false;
@@ -472,6 +497,17 @@ private:
 // Request builders (free functions so tests can pin the wire shape).
 // loadChats(chat_list, limit); archive=false -> chatListMain.
 Json loadChatsRequest(bool archive, int limit);
+// Chat-list action builders (batch 1), one per TDLib function.
+Json addChatToListRequest(int64_t chatId, bool archive);
+Json toggleChatIsMarkedAsUnreadRequest(int64_t chatId, bool markedUnread);
+Json setPinnedChatsRequest(const std::vector<int64_t> &chatIds, bool archive);
+Json deleteChatHistoryRequest(int64_t chatId, bool removeFromChatList,
+                              bool revoke);
+Json deleteChatRequest(int64_t chatId);
+Json leaveChatRequest(int64_t chatId);
+Json readAllChatReactionsRequest(int64_t chatId);
+Json readAllChatMentionsRequest(int64_t chatId);
+Json readAllChatPollVotesRequest(int64_t chatId);
 // topic_id value: null for no topic (td_api.tl: "pass null if none" /
 // "pass null to search for messages in all topics"); a real thread id
 // becomes messageTopicThread. Sending messageTopicThread{0} made

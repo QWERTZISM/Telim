@@ -223,7 +223,16 @@ EmptyStrings empty_strings(const char *id, bool persian) {
 
 bool icon_button(cui_ctx *ui, const char *packId, const char *cuiFallback,
                  bool dark, const cui_button_opts *opts, float px) {
-    cui_texture tex = packId ? icon_texture(ui, packId, dark) : 0;
+    // A filled (primary / danger) button has the accent behind the
+    // icon, so the theme's own ink (dark strokes in light mode) all but
+    // disappears on it — the new-message pencil rendered as an empty
+    // blue square. Use the other theme's ink there (light strokes on the
+    // light-mode accent, dark strokes on the dark-mode accent) and tint
+    // it with the accent foreground token.
+    const bool filled = opts && (opts->variant == CUI_BUTTON_PRIMARY ||
+                                 opts->variant == CUI_BUTTON_DANGER);
+    cui_texture tex =
+        packId ? icon_texture(ui, packId, filled ? !dark : dark) : 0;
     if (!tex) return cui_icon_button_ex(ui, cuiFallback, opts);
     // STACK pattern (CUI's own FAB uses the same shape): the empty CUI
     // icon button owns all behaviour (hover / press / focus / tooltip /
@@ -241,7 +250,10 @@ bool icon_button(cui_ctx *ui, const char *packId, const char *cuiFallback,
     cui_image_opts io{};
     io.width = CUI_PX(px);
     io.height = CUI_PX(px);
-    if (bo.selected) io.tint = CUI_COLOR_ACCENT;
+    if (filled)
+        io.tint = CUI_COLOR_ACCENT_FOREGROUND;
+    else if (bo.selected)
+        io.tint = CUI_COLOR_ACCENT;
     cui_image_ex(ui, tex, &io);
     cui_box_end(ui);
     return clicked;
