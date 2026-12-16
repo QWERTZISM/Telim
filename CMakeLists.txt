@@ -86,6 +86,9 @@ target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
 # Wallet BOC builder (Worker A): cell hashing uses OpenSSL EVP SHA-256.
 find_package(OpenSSL REQUIRED)
 target_link_libraries(telim PRIVATE OpenSSL::Crypto)
+# MTProto session layer: gzip_packed inflate.
+find_package(ZLIB REQUIRED)
+target_link_libraries(telim PRIVATE ZLIB::ZLIB)
 
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
@@ -137,12 +140,18 @@ target_sources(telim PRIVATE
 # auth-key exchange steps, MTProto 2.0 framing, loopback-only
 # transport. No socket code, no live session — News/conference
 # stubs report the foundation state honestly (src/mtproto/).
+# Stage 2: TCP transport (intermediate/obfuscated2), session
+# layer, access-hash cache + nested News builders. Still no live
+# login/endpoint configured — stubs remain honest.
 target_sources(telim PRIVATE
                src/mtproto/tl.cpp
                src/mtproto/crypto.cpp
                src/mtproto/auth.cpp
                src/mtproto/framing.cpp
                src/mtproto/transport.cpp
+               src/mtproto/tcp_transport.cpp
+               src/mtproto/session.cpp
+               src/mtproto/access_hash.cpp
                src/mtproto/news_tl.cpp)
 target_sources(telim PRIVATE
                src/wallet/boc.cpp
@@ -720,9 +729,51 @@ if(BUILD_TESTING)
                    src/mtproto/tl.cpp src/mtproto/crypto.cpp
                    src/mtproto/auth.cpp src/mtproto/framing.cpp
                    src/mtproto/transport.cpp src/mtproto/news_tl.cpp
+                   src/mtproto/access_hash.cpp
                    src/news/news_model.cpp src/news/news_requests.cpp)
     target_include_directories(test_mtproto PRIVATE src)
     target_compile_options(test_mtproto PRIVATE -Wall -Wextra)
     target_link_libraries(test_mtproto PRIVATE OpenSSL::Crypto)
     add_test(NAME mtproto COMMAND test_mtproto)
+
+    # MTProto stage 2: TCP transport (loopback fake server), session
+    # layer state machine, access-hash cache + nested News builders,
+    # and an end-to-end fake-server integration test over real
+    # loopback TCP. Offline only — no DC, no credentials.
+    add_executable(test_mtproto2_a tests/test_mtproto2_a.cpp
+                   src/mtproto/tcp_transport.cpp src/mtproto/tl.cpp
+                   src/mtproto/crypto.cpp)
+    target_include_directories(test_mtproto2_a PRIVATE src)
+    target_compile_options(test_mtproto2_a PRIVATE -Wall -Wextra)
+    target_link_libraries(test_mtproto2_a PRIVATE OpenSSL::Crypto)
+    add_test(NAME mtproto2_a COMMAND test_mtproto2_a)
+
+    add_executable(test_mtproto2_b tests/test_mtproto2_b.cpp
+                   src/mtproto/session.cpp src/mtproto/tl.cpp
+                   src/mtproto/crypto.cpp src/mtproto/framing.cpp)
+    target_include_directories(test_mtproto2_b PRIVATE src)
+    target_compile_options(test_mtproto2_b PRIVATE -Wall -Wextra)
+    target_link_libraries(test_mtproto2_b PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
+    add_test(NAME mtproto2_b COMMAND test_mtproto2_b)
+
+    add_executable(test_mtproto2_c tests/test_mtproto2_c.cpp
+                   src/mtproto/news_tl.cpp src/mtproto/access_hash.cpp
+                   src/mtproto/tl.cpp src/mtproto/transport.cpp
+                   src/news/news_requests.cpp)
+    target_include_directories(test_mtproto2_c PRIVATE src)
+    target_compile_options(test_mtproto2_c PRIVATE -Wall -Wextra)
+    target_link_libraries(test_mtproto2_c PRIVATE OpenSSL::Crypto)
+    add_test(NAME mtproto2_c COMMAND test_mtproto2_c)
+
+    add_executable(test_mtproto2_integration
+                   tests/test_mtproto2_integration.cpp
+                   src/mtproto/tl.cpp src/mtproto/crypto.cpp
+                   src/mtproto/auth.cpp src/mtproto/framing.cpp
+                   src/mtproto/transport.cpp src/mtproto/tcp_transport.cpp
+                   src/mtproto/session.cpp)
+    target_include_directories(test_mtproto2_integration PRIVATE src)
+    target_compile_options(test_mtproto2_integration PRIVATE -Wall -Wextra)
+    target_link_libraries(test_mtproto2_integration
+                          PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
+    add_test(NAME mtproto2_integration COMMAND test_mtproto2_integration)
 endif()
