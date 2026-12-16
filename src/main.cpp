@@ -93,6 +93,7 @@
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
+#include "wallet/journal.h"
 #include "ui/webauthn.h"
 #include "ui/window_icon.h"
 
@@ -5162,11 +5163,43 @@ int main(int argc, char **argv) {
             return g_api.tonWallet().sendTonWalletTransaction(regular,
                                                              gasless);
         };
+    // Send journal persistence: the active account's own data dir
+    // (wallet-journal.json next to its TDLib database), so pending
+    // sends survive restarts per account. Set once at startup; an
+    // account switch mid-session keeps the startup account's path
+    // until restart (coordinator follow-up).
+    if (const telim::accounts::Account *acc = g_accounts.active())
+        g_walletState.journalPath =
+            telim::wallet::defaultJournalPath(acc->dataDir);
     g_walletState.requestTonCenter =
         [](const std::string &endpoint, bool isPost,
            const std::string &queryOrPayload) {
             return g_api.tonWallet().sendTonCenterApiRequest(
                 endpoint, isPost, queryOrPayload);
+        };
+    // History + collectibles pages, requested on wallet panel open
+    // (live mode only; mock issues nothing). Responses are matched
+    // by @extra in applyTonWalletResponse.
+    g_walletState.requestHistory =
+        [](const std::string &offset, int32_t limit) {
+            return g_api.tonWallet().getTonWalletTransactions(
+                "", offset, limit);
+        };
+    g_walletState.requestNfts =
+        [](const std::string &offset, int32_t limit) {
+            return g_api.tonWallet().getTonWalletNfts(offset, limit);
+        };
+    // Wallet creation (wallet tail C): createUserTonWallet for the
+    // current user + getTonWalletSecretPhrase. In mock mode the UI
+    // simulates creation and never calls these hooks.
+    g_walletState.createWallet = []() -> int64_t {
+        int64_t me = g_session.myUserId();
+        if (me == 0) return 0;
+        return g_api.tonWallet().createUserTonWallet(me);
+    };
+    g_walletState.requestSecretPhrase =
+        [](const std::string &password) {
+            return g_api.tonWallet().getTonWalletSecretPhrase(password);
         };
     // P2 media: history thumbnail callback (cached textures) and the
     // stories refresh flag (a getStory response rebuilds the viewer).

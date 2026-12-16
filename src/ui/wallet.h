@@ -24,10 +24,29 @@
 // the guarded-out path and refuses sends honestly instead of faking
 // them (see submitSend in wallet.cpp).
 //
+// Wallet creation (wallet tail C): the Missing (no-wallet) panel
+// offers Create, which calls TDLib createUserTonWallet through the
+// state.createWallet hook (main.cpp supplies the current user's id;
+// td_api.tl:17775 — note the scheme describes creating a wallet for
+// a specified regular user and requires the current user to have a
+// positive TON balance, so a server refusal is surfaced honestly,
+// never hidden), tracks is_being_created provisioning from
+// updateTonWalletState, then fetches the phrase with
+// getTonWalletSecretPhrase (td_api.tl:17782; empty password first,
+// cloud password only after a PASSWORD_MISSING error), shows it
+// once, and quizzes 3 random word positions before finishing. The
+// phrase lives in session memory only and is wiped on close.
+//
+// Passworded import (wallet tail C): the import box has an optional
+// phrase-password field. The TON password is the HMAC message in
+// the mnemonic derivation (src/wallet/mnemonic.h); it is held in a
+// wallet::SecureBytes for the session, the input buffer is wiped
+// after every import attempt, and it is never persisted or logged.
+//
 // Mock mode: draw/open functions take `mock`; when true, state is
 // seeded from wallet::mockWalletState() and every value on screen is
-// labelled mock. No live requests are made in this build — the
-// toncenter/engine transport does not exist yet (wallet.md §5).
+// labelled mock. Creation in mock mode is simulated with the demo
+// phrase, clearly labelled, and never enables signing.
 //
 // Screens are drawn as CUI dialogs from drawWalletDialogs(), the
 // per-frame entry the coordinator calls (same pattern as
@@ -48,6 +67,7 @@
 
 #include "json.h"
 #include "ui/kit.h"
+#include "wallet/secure_bytes.h"
 #include "wallet/wallet.h"
 
 #if __has_include("wallet/boc_build.h") && \
@@ -105,18 +125,19 @@ std::string shortAddress(const std::string &address);
 std::string sendAmountError(int64_t amountNano, int64_t balanceNano,
                             int64_t feeNano);
 // Fee estimate used ONLY in mock mode, labelled "estimated (mock)" on
-// screen. There is no fee engine in this build, so live mode has no
-// fee quote at all (feeNano = -1, "unavailable").
+// screen. Live mode quotes the fee by emulating the unsigned transfer
+// BOC through toncenter (requestFeeQuote below); until a quote lands
+// feeNano stays -1 and the fee shows as unavailable — never faked.
 int64_t estimateFeeNano(int64_t amountNano);
 // Yearly staking return in nano at aprPercent.
 int64_t stakingYearlyNano(int64_t stakedNano, double aprPercent);
 // "" when the passcode is acceptable, else the error text.
 std::string validatePasscode(const std::string &pass,
                              const std::string &confirm);
-// "" when the 24 imported words are well-formed (count + letters
-// only), else the error text. Wordlist membership cannot be checked
-// in this build (no wordlist in the tree) — that is stated on screen,
-// not faked.
+// "" when the 24 imported words are well-formed (count, letters,
+// TON wordlist membership), else the error text. Full seed
+// validation (incl. the password checks) happens in
+// applyImportWords.
 std::string validateImportWords(const std::vector<std::string> &words);
 // Splits pasted phrase text on whitespace.
 std::vector<std::string> splitPhraseWords(const std::string &text);
@@ -176,18 +197,48 @@ using TonCenterRequestFn = std::function<int64_t(
     const std::string &endpoint, bool isPost,
     const std::string &queryOrPayload)>;
 
+// Live history/collectibles hooks, set by the coordinator (main.cpp)
+// in live mode: they call the TonWallet manager's
+// getTonWalletTransactions (direction null = all) / getTonWalletNfts
+// and return the @extra id, or 0 when no live transport is wired.
+// Null in mock mode and in tests — no request is issued then and the
+// mock rows stay untouched. Responses are matched by @extra in
+// applyTonWalletResponse and mapped by wallet/wallet_mapping.h.
+using TonWalletHistoryFn =
+    std::function<int64_t(const std::string &offset, int32_t limit)>;
+using TonWalletNftsFn =
+    std::function<int64_t(const std::string &offset, int32_t limit)>;
+inline constexpr int32_t kWalletHistoryPageLimit = 50;
+// getTonWalletNfts limit must be positive and <= 20 (td_api.tl:17836).
+inline constexpr int32_t kWalletNftsPageLimit = 20;
+// Live wallet-creation hooks, set by the coordinator (main.cpp) in
+// live mode. createWallet calls TonWalletManager::createUserTonWallet
+// with the current user's id; requestSecretPhrase calls
+// getTonWalletSecretPhrase(password) — pass "" unless a
+// PASSWORD_MISSING error asked for the cloud password. Both return
+// the @extra id, or 0 when no live transport is wired. Null in mock
+// mode and in tests.
+using TonWalletCreateFn = std::function<int64_t()>;
+using TonWalletSecretPhraseFn =
+    std::function<int64_t(const std::string &password)>;
+
 // One journalled send (wallet.md §7 item 8: sends are journalled
-// with operation ids and reconciled later). In-memory for this
-// tranche; persisting the journal across restarts is coordinator
-// follow-up. `resolved` flips true once the transaction confirms.
+// with operation ids and reconciled later). Persisted across
+// restarts through src/wallet/journal.{h,cpp} when the coordinator
+// sets WalletUiState::journalPath (live mode); mock mode and tests
+// without a path keep it in memory only. No secret ever enters the
+// journal — this struct has no phrase/key/password/BOC field.
+// `resolved` flips true once the transaction confirms.
 struct PendingSend {
     std::string operationId;  // "op-<sendingId>"
     std::string recipientAddress;
     int64_t amountNano = 0;
     bool gasless = false;
+    bool collectible = false;  // NFT move/transfer, not a TON send
     std::string msgHashBase64;  // from TonWalletTransferResult
     std::string txId;           // filled when the transaction confirms
     bool resolved = false;
+    int64_t createdUnix = 0;  // seconds; 0 = unknown
 };
 
 // Maps an ISigner result to the UI outcome + honest message text.
@@ -229,6 +280,8 @@ enum class WalletScreen {
     BackupQuiz,          // L10
     BackupDisable,       // L10
     Import,              // L10
+    CreateWallet,        // L10 creation progress / phrase display
+    CreateConfirm,       // L10 confirm-words quiz (3 positions)
     Replace,             // L10
     Conflict,            // L10
     Unlock,              // L11
@@ -248,6 +301,20 @@ enum class WalletScreen {
 enum class TonNameState { Idle, Resolving, Resolved, NotFound, Error };
 enum class VaultKind { Unknown, Passcode, Open, Hardware };
 enum class GiftMoveState { None, Shortfall, Refused, Blocked, Pending };
+
+// Wallet-creation flow state (wallet tail C). PhraseReady means the
+// secret phrase arrived and is shown; Confirming is the 3-word quiz;
+// Done only after the quiz passes (or, in mock, after the labelled
+// mock quiz). Failed carries createError.
+enum class WalletCreateState {
+    Idle,
+    Creating,        // createUserTonWallet sent / provisioning
+    FetchingPhrase,  // getTonWalletSecretPhrase sent / needs password
+    PhraseReady,     // phrase on screen, not yet confirmed
+    Confirming,      // answering the 3-word quiz
+    Done,
+    Failed,
+};
 
 struct RecentRecipient {
     std::string name;
@@ -311,9 +378,48 @@ struct WalletUiState {
     bool hasGaslessTerms = false;
     int32_t gaslessResetDate = 0;  // unix time the free quota resets
     std::vector<PendingSend> pendingSends;  // journal, newest last
+    // Journal persistence (src/wallet/journal.h). journalPath is set
+    // by the coordinator in live mode to the active account's
+    // <dataDir>/wallet-journal.json; empty = in-memory only (mock
+    // mode, tests). journalLoaded latches the one panel-load read;
+    // journalError carries an honest note when the file was corrupt
+    // or a save failed ("" when neither happened).
+    std::string journalPath;
+    bool journalLoaded = false;
+    std::string journalError;
+    // Live fee quote (toncenter emulateTrace over the unsigned BOC,
+    // see requestFeeQuote). feeFromLiveQuote labels the source on
+    // screen; feeQuoteKey identifies the (recipient, amount, comment,
+    // seqno) a quote was already attempted for, so the confirm box
+    // asks once per distinct send instead of every frame.
+    bool feeFromLiveQuote = false;
+    bool feeFetching = false;
+    int64_t feeExtra = 0;  // @extra of the in-flight quote request
+    std::string feeError;  // last quote failure, "" when none
+    std::string feeQuoteKey;
     TonWalletSubmitFn submitTransfer;       // live hook, null in mock
     TonWalletTxSubmitFn submitTransaction;  // live hook, null in mock
     TonCenterRequestFn requestTonCenter;    // live hook, null in mock
+    // History + collectibles paging (getTonWalletTransactions /
+    // getTonWalletNfts). nextOffset "" = no more pages. Loaded flips
+    // true on the first successful page; errors are shown on the
+    // panel, never silently swallowed.
+    TonWalletHistoryFn requestHistory;  // live hook, null in mock
+    TonWalletNftsFn requestNfts;        // live hook, null in mock
+    int64_t historyExtra = 0;  // @extra of the in-flight history page
+    int64_t nftsExtra = 0;     // @extra of the in-flight NFT page
+    bool historyLoading = false;
+    bool nftsLoading = false;
+    bool historyLoaded = false;
+    bool nftsLoaded = false;
+    bool historyAppend = false;  // in-flight page is a load-more page
+    bool nftsAppend = false;
+    std::string historyNextOffset;
+    std::string nftsNextOffset;
+    std::string historyError;
+    std::string nftsError;
+    TonWalletCreateFn createWallet;         // live hook, null in mock
+    TonWalletSecretPhraseFn requestSecretPhrase;  // live, null in mock
     // Wallet sequence number (replay protection): the v4R2 contract
     // accepts exactly the current seqno and increments it on
     // execution, so a send must be built with a freshly fetched one.
@@ -331,9 +437,14 @@ struct WalletUiState {
     int64_t seqnoExtra = 0;  // @extra of the in-flight seqno request
     std::string seqnoError;  // last fetch failure, "" when none
     int32_t chainWalletId = 698983191;
-    // Collectible transfer.
+    // Collectible transfer (NFT transfer to another address; same
+    // build -> sign -> submit -> journal path as the gift move).
     char collectibleRecipient[128] = "";
     std::string collectibleTransferError;
+    GiftMoveState collectibleTransferState = GiftMoveState::None;
+    // True while state.txExtra is a collectible transfer (vs a gift
+    // move) so the response routing words the outcome correctly.
+    bool txIsCollectibleTransfer = false;
     // Staking.
     char stakeAmountBuf[64] = "";
     std::string stakeError;
@@ -347,9 +458,34 @@ struct WalletUiState {
     char quizAnswers[3][32] = {};
     std::string quizError;
     bool backupEnabled = false;
+    bool canEnableBackup = false;  // tonWalletState.can_enable_backup
+    bool canExportPhrase = false;  // tonWalletState.can_export_phrase
     char importBuf[1024] = "";
+    // Optional TON phrase password (import). Wiped after every
+    // import attempt; the accepted password is held only in
+    // phrasePassword (SecureBytes, session memory, wiped on close).
+    char importPasswordBuf[128] = "";
+    wallet::SecureBytes phrasePassword;
+    bool phraseHasPassword = false;
     std::string importError;
     bool importWellFormed = false;
+    // Wallet creation (wallet tail C). createPhraseWords holds the
+    // fetched phrase until the quiz passes, then it moves into
+    // phraseWords (session signing) and this copy is wiped. In mock
+    // mode it holds the demo words, labelled mock, and is never
+    // copied into phraseWords as a signing phrase.
+    WalletCreateState createState = WalletCreateState::Idle;
+    bool createMock = false;
+    int64_t createExtra = 0;   // @extra of createUserTonWallet
+    int64_t phraseExtra = 0;   // @extra of getTonWalletSecretPhrase
+    std::string createError;
+    std::string createdAddress;
+    bool createNeedsCloudPassword = false;
+    char createCloudPasswordBuf[128] = "";
+    std::array<char[32], 24> createPhraseWords{};
+    int createConfirmIndices[3] = {0, 0, 0};
+    char createConfirmAnswers[3][32] = {};
+    std::string createConfirmError;
     std::vector<std::string> parkedWallets;
     int selectedParked = -1;
     // Unlock / key protection.
@@ -413,6 +549,7 @@ void openWalletUnlock(WalletUiState &state, bool mock);
 void openWalletHowItWorks(WalletUiState &state, bool mock);
 void openWalletFirstGrams(WalletUiState &state, bool mock);
 void openWalletImport(WalletUiState &state, bool mock);
+void openWalletCreate(WalletUiState &state, bool mock);
 void openWalletConflict(WalletUiState &state, bool mock);
 void closeWallet(WalletUiState &state);
 
@@ -431,6 +568,10 @@ void closeWallet(WalletUiState &state);
 //   "phrase"             phrase warning box
 //   "backup"             backup hub
 //   "import"             import box
+//   "no-wallet"          panel in the Missing (no-wallet) state
+//   "create"             wallet creation screen (mock simulation)
+//   "create-phrase"      mock creation phrase display
+//   "collectible-transfer" collectible transfer box (first item)
 //   "replace"            replace box
 //   "conflict"           conflict box
 //   "unlock"             vault unlock box
@@ -478,8 +619,17 @@ SendOutcome submitSignedTransfer(WalletUiState &state,
 // Collectible "Move to My Gifts": same build -> sign -> submit path,
 // but through state.submitTransaction (sendTonWalletTransaction — the
 // generic signed-transaction call, no chat message). Sets
-// state.giftMoveState (Pending on submit, Refused on any failure).
+// state.giftMoveState (Pending on submit, Refused on any failure)
+// and journals the operation like a send.
 void submitCollectibleMove(WalletUiState &state, wallet::ISigner &signer);
+// Collectible "Transfer collectible": the same TEP-62 NFT transfer
+// (buildNftTransferBoc) with the entered recipient as new owner,
+// signed by `signer` (the real WalletSigner in live mode) and
+// submitted through state.submitTransaction. Sets
+// state.collectibleTransferState / collectibleTransferError and
+// journals the operation; Pending until the result confirms.
+void submitCollectibleTransfer(WalletUiState &state,
+                               wallet::ISigner &signer);
 // Same refusal path for a TON Connect request confirmation.
 SendOutcome submitTonConnectRequest(WalletUiState &state,
                                     wallet::ISigner &signer);
@@ -490,6 +640,42 @@ SendOutcome submitTonConnectRequest(WalletUiState &state,
 // no live transport is wired or the request could not be started.
 // The response is matched by @extra in applyTonWalletResponse.
 bool requestWalletSeqno(WalletUiState &state);
+// Loads the persisted send journal (once) into state.pendingSends:
+// resolved entries are pruned, pending/unknown entries are kept and
+// mirrored into the history list as Pending rows, and lastSendingId
+// is advanced past every loaded operation id so ids are never reused
+// after a restart. No-op when journalPath is empty. A corrupt file
+// yields an empty journal plus state.journalError — never a crash.
+// Called on panel open in live mode.
+void loadWalletJournal(WalletUiState &state);
+// Writes state.pendingSends to journalPath atomically. No-op (true)
+// when journalPath is empty; false + state.journalError on failure.
+// Called after every journal mutation in the send flow.
+bool persistWalletJournal(WalletUiState &state);
+// Live fee quote: builds the UNSIGNED transfer BOC for the current
+// send (zero signature placeholder — it can never be broadcast or
+// executed, the same safety pattern as the reference's broken-
+// signature rotation quote, gram.md §7 item 2) and asks toncenter to
+// emulate it via state.requestTonCenter (POST
+// /api/emulate/v1/emulateTrace, ignore_chksig). The response is
+// matched by @extra in applyTonWalletResponse and parsed by
+// parseFeeQuoteResponse; success sets feeNano + feeFromLiveQuote,
+// failure leaves feeNano at -1 ("fee unavailable") and never blocks
+// the send. Needs a known seqno (the BOC embeds it); returns false
+// without sending when the seqno, transport or BOC is unavailable,
+// or when this exact send was already quoted/attempted.
+bool requestFeeQuote(WalletUiState &state);
+// Pure parser for the emulateTrace response body: the root
+// transaction's total_fees (wallet::ParseEmulatedTrace — not aborted,
+// compute exit 0/1, action result 0). False + errorOut on an API
+// error body or any failed-emulation shape; feeNanoOut untouched
+// then. The emulated account is not identity-checked here: toncenter
+// returns it unnormalised (raw form) while the wallet address is the
+// user-friendly form, and no verified normalisation exists in this
+// build — the BOC we sent names our own wallet as its source, so a
+// successful emulation is already bound to this send.
+bool parseFeeQuoteResponse(const std::string &text, int64_t &feeNanoOut,
+                           std::string &errorOut);
 // Pure parser for the getWalletInformation response body (the
 // toncenter v2 JSON: {"ok":true,"result":{"wallet":true,
 // "wallet_type":"wallet v4 r2","seqno":N,"wallet_id":M,...}}).
@@ -504,12 +690,61 @@ bool parseWalletSeqnoResponse(const std::string &text, int32_t &seqnoOut,
 std::string buildWalletInfoQuery(const std::string &address);
 // Stores validated import words into state.phraseWords (session
 // memory only — never persisted) so the send flow can load signing
-// keys from them. Returns false + errorOut when the words are not
-// well-formed (validateImportWords) or are the public demo phrase
-// (isDemoPhrase — test words that can never hold funds).
+// keys from them. The phrase must pass full TON validation
+// (wallet::validateMnemonic) with `password` ("" for a passless
+// phrase); a password-protected phrase imported without its
+// password, or with a wrong one, is refused with a specific error.
+// The accepted password is kept only in state.phrasePassword
+// (SecureBytes); state.importPasswordBuf is wiped either way.
+// Returns false + errorOut when the words are not well-formed, are
+// the public demo phrase (test words that can never hold funds), or
+// fail seed/password validation.
+bool applyImportWords(WalletUiState &state,
+                      const std::vector<std::string> &words,
+                      const std::string &password,
+                      std::string &errorOut);
 bool applyImportWords(WalletUiState &state,
                       const std::vector<std::string> &words,
                       std::string &errorOut);
+
+// ---------------------------------------------------------------- creation
+// Starts wallet creation. Live mode calls state.createWallet
+// (createUserTonWallet for the current user) and enters Creating;
+// the phrase is fetched automatically once updateTonWalletState
+// reports a ready wallet with can_export_phrase, or manually via
+// requestCreatedPhrase. Mock mode only arms the simulation
+// (Creating + createMock); completeMockWalletCreation finishes it
+// with the labelled demo phrase. Returns false + createError when
+// no live hook is wired or the request could not start.
+bool startWalletCreation(WalletUiState &state, bool mock);
+// Mock only: completes the simulated creation with the demo phrase
+// (labelled mock wherever shown; never a signing phrase).
+void completeMockWalletCreation(WalletUiState &state);
+// Requests the created wallet's secret phrase
+// (getTonWalletSecretPhrase). Pass "" first; pass the cloud
+// password only after createNeedsCloudPassword. The password is
+// used for this request only and never stored.
+bool requestCreatedPhrase(WalletUiState &state,
+                          const std::string &password);
+// Picks 3 distinct confirm-word positions (0-based, sorted) from a
+// seed — pure and testable; the UI seeds it from random_device.
+std::array<int, 3> pickConfirmIndices(uint32_t seed);
+// True when every answer matches the word at its position
+// (case-insensitive, surrounding whitespace ignored).
+bool checkConfirmAnswers(
+    const std::array<char[32], 24> &words,
+    const std::array<int, 3> &indices,
+    const std::array<std::string, 3> &answers);
+// Moves from PhraseReady to the confirm quiz (fresh indices).
+void beginCreateConfirm(WalletUiState &state, uint32_t seed);
+// Checks the quiz answers in state; on success finishes creation
+// (phrase into session signing memory unless mock, fetched copy
+// wiped, Done). On failure stays Confirming with createConfirmError.
+bool finishCreateConfirm(WalletUiState &state);
+// Wipes all session phrase material (imported/created words,
+// phrase password, password input buffers, quiz answers). Called
+// by closeWallet: signing is enabled until the wallet closes.
+void wipeSessionPhrase(WalletUiState &state);
 
 #if __has_include("wallet/boc_build.h") && \
     __has_include("wallet/signer.h") && \
@@ -523,6 +758,14 @@ std::optional<wallet::WalletSigner> loadStateSigner(
     WalletUiState &state, std::string &errorOut);
 #endif
 
+// Issues a history / collectibles page request through the live
+// hooks. loadMore=false (re)loads the first page (panel open /
+// refresh); loadMore=true pages with the stored next_offset and is
+// a no-op when there is no next page. Returns false + state error
+// when no live transport is wired or a page is already in flight.
+bool requestWalletHistory(WalletUiState &state, bool loadMore = false);
+bool requestWalletNfts(WalletUiState &state, bool loadMore = false);
+
 // TDLib routing (called from main.cpp's update pump, same pattern as
 // calls::applyUpdateCall). Returns true when the frame was consumed.
 // applyTonWalletUpdate: updateTonWalletState (address / balance /
@@ -534,6 +777,15 @@ std::optional<wallet::WalletSigner> loadStateSigner(
 // state.txExtra (collectible move) — reconciles the journal entry
 // and sets the tx hash + outcome (Submitted only when the
 // transaction object is present; null transaction stays Pending).
+// Also tonWalletTransactions / tonNfts pages matched against
+// state.historyExtra / state.nftsExtra, mapped into state.data
+// (first page replaces, load-more appends deduped).
+// state.txExtra (collectible move/transfer) — reconciles the
+// journal entry and sets the tx hash + outcome (Submitted only
+// when the transaction object is present; null transaction stays
+// Pending). Also consumes the creation responses matched by
+// state.createExtra (userTonWalletAddress) and state.phraseExtra
+// (tonWalletSecretPhrase / PASSWORD_MISSING error).
 bool applyTonWalletUpdate(WalletUiState &state, const Json &frame);
 bool applyTonWalletResponse(WalletUiState &state, const Json &frame);
 

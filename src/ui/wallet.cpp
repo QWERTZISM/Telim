@@ -13,8 +13,11 @@
 //     refuses and the send is recorded as not sent, never as sent.
 //   * A send whose outcome is unknown is Pending, never sent/failed.
 //   * Demo phrase words are hardcoded test words, labelled DEMO, and
-//     are shown only in mock mode. No real seed is ever generated or
-//     stored.
+//     are shown only in mock mode (including the mock creation
+//     flow). A real created/imported phrase lives in session memory
+//     only, is never written to disk or logged, and is wiped when
+//     the wallet closes. A phrase password is held only in a
+//     SecureBytes; its input buffer is wiped after every attempt.
 //
 // The send pipeline (merged wallet-signing tranche): the unsigned
 // transfer BOC is built by Worker A's builder
@@ -38,11 +41,15 @@
 #include <cstring>
 #include <ctime>
 #include <optional>
+#include <random>
 #include <stdexcept>
 
 #include "json.h"
 #include "ui/qr.h"
+#include "wallet/journal.h"
 #include "wallet/mnemonic.h"
+#include "wallet/wallet_mapping.h"
+#include "wallet/toncenter.h"
 
 #if __has_include("wallet/boc_build.h") && \
     __has_include("wallet/signer.h") && \
@@ -136,8 +143,21 @@ std::string tonDecimal(int64_t nano) {
 
 std::string feeLabel(const WalletUiState &state) {
     if (state.feeNano < 0)
-        return "Fee quote unavailable — no live fee estimate";
-    return wallet::formatTon(state.feeNano) + " (estimated, mock)";
+        return state.feeFetching
+                   ? "Fetching live fee estimate…"
+                   : "Fee unavailable — no live fee quote";
+    return wallet::formatTon(state.feeNano) +
+           (state.feeFromLiveQuote
+                ? " (estimated, toncenter emulation)"
+                : " (estimated, mock)");
+}
+
+// A changed amount/recipient invalidates any live quote: back to
+// unavailable until the confirm box re-quotes this exact send.
+void resetLiveFeeQuote(WalletUiState &state) {
+    state.feeFromLiveQuote = false;
+    state.feeError.clear();
+    state.feeQuoteKey.clear();
 }
 
 std::string balanceLine(const WalletUiState &state) {
@@ -192,6 +212,27 @@ bool s_openRequested = false;
 
 void ensureSeeded(WalletUiState &state, bool mock) {
     if (!state.hasData && mock) seedMockWallet(state);
+}
+
+// Zeroes a whole fixed buffer (not just the first byte): password
+// and phrase buffers must not leave their contents behind.
+template <size_t N>
+void wipeBuffer(char (&buf)[N]) {
+    volatile char *p = buf;
+    for (size_t i = 0; i < N; i++) p[i] = '\0';
+}
+
+void wipePhraseWords(std::array<char[32], 24> &words) {
+    for (auto &w : words) wipeBuffer(w);
+}
+
+// Word shown at position i on the mock phrase screens: the session
+// words when present, else the demo words (closeWallet wipes the
+// session copy; the mock screens must still show their DEMO words).
+std::string displayPhraseWord(const WalletUiState &state, int i,
+                              bool mock) {
+    if (state.phraseWords[i][0] != '\0') return state.phraseWords[i];
+    return mock ? kDemoWords[i] : "";
 }
 
 }  // namespace
@@ -386,21 +427,223 @@ std::string validateImportWords(const std::vector<std::string> &words) {
 
 bool applyImportWords(WalletUiState &state,
                       const std::vector<std::string> &words,
+                      const std::string &password,
                       std::string &errorOut) {
+    // The password input buffer is wiped on every attempt, success
+    // or failure; the accepted password survives only in the
+    // SecureBytes below.
+    wipeBuffer(state.importPasswordBuf);
     errorOut = validateImportWords(words);
     if (!errorOut.empty()) return false;
     if (wallet::isDemoPhrase(words)) {
         // The first 24 BIP-39 words are public test words, never a
-        // real seed (Worker B refuses them at load time too).
+        // real seed (the signer refuses them at load time too, with
+        // or without a password).
         errorOut = "Those are the public demo words, not a real "
                    "recovery phrase — they can never hold funds.";
+        return false;
+    }
+    if (password.empty() && wallet::mnemonicNeedsPassword(words)) {
+        errorOut = "This phrase is password-protected — enter its "
+                   "phrase password to import it.";
+        return false;
+    }
+    if (!wallet::validateMnemonic(words, password)) {
+        errorOut = password.empty()
+                       ? "That phrase does not pass TON recovery-phrase "
+                         "validation — check the words and their order."
+                       : "That password does not match this phrase — "
+                         "check the words and the phrase password.";
         return false;
     }
     for (size_t i = 0; i < words.size(); i++)
         std::snprintf(state.phraseWords[i], sizeof state.phraseWords[i],
                       "%s", words[i].c_str());
-    // Session memory only: phraseWords is never written to disk.
-    state.importBuf[0] = '\0';
+    if (password.empty()) {
+        state.phrasePassword.wipe();
+        state.phraseHasPassword = false;
+    } else {
+        state.phrasePassword = wallet::SecureBytes(
+            reinterpret_cast<const uint8_t *>(password.data()),
+            password.size());
+        state.phraseHasPassword = true;
+    }
+    // Session memory only: phraseWords/phrasePassword are never
+    // written to disk and are wiped when the wallet closes.
+    wipeBuffer(state.importBuf);
+    return true;
+}
+
+bool applyImportWords(WalletUiState &state,
+                      const std::vector<std::string> &words,
+                      std::string &errorOut) {
+    return applyImportWords(state, words, "", errorOut);
+}
+
+void wipeSessionPhrase(WalletUiState &state) {
+    wipePhraseWords(state.phraseWords);
+    wipePhraseWords(state.createPhraseWords);
+    state.phrasePassword.wipe();
+    state.phraseHasPassword = false;
+    wipeBuffer(state.importBuf);
+    wipeBuffer(state.importPasswordBuf);
+    wipeBuffer(state.createCloudPasswordBuf);
+    for (auto &a : state.quizAnswers) wipeBuffer(a);
+    for (auto &a : state.createConfirmAnswers) wipeBuffer(a);
+}
+
+// ---------------------------------------------------------------- creation
+bool startWalletCreation(WalletUiState &state, bool mock) {
+    wipePhraseWords(state.createPhraseWords);
+    wipeBuffer(state.createCloudPasswordBuf);
+    state.createError.clear();
+    state.createConfirmError.clear();
+    state.createdAddress.clear();
+    state.createNeedsCloudPassword = false;
+    state.createExtra = 0;
+    state.phraseExtra = 0;
+    state.createMock = mock;
+    if (mock) {
+        // Simulated creation: Creating until the user completes the
+        // simulation on the creation screen (labelled mock there).
+        state.createState = WalletCreateState::Creating;
+        return true;
+    }
+    if (!state.createWallet) {
+        state.createState = WalletCreateState::Failed;
+        state.createError =
+            "No live transport is wired — wallet creation cannot "
+            "start in this build.";
+        return false;
+    }
+    int64_t extra = state.createWallet();
+    if (extra == 0) {
+        state.createState = WalletCreateState::Failed;
+        state.createError = "Wallet creation could not be started.";
+        return false;
+    }
+    state.createExtra = extra;
+    state.createState = WalletCreateState::Creating;
+    return true;
+}
+
+void completeMockWalletCreation(WalletUiState &state) {
+    // The mock phrase is the public demo phrase, labelled mock on
+    // screen; it is never copied into the signing phrase.
+    for (int i = 0; i < 24; i++)
+        std::snprintf(state.createPhraseWords[i],
+                      sizeof state.createPhraseWords[i], "%s",
+                      kDemoWords[i]);
+    state.createdAddress = state.data.address;
+    state.createState = WalletCreateState::PhraseReady;
+}
+
+bool requestCreatedPhrase(WalletUiState &state,
+                          const std::string &password) {
+    if (!state.requestSecretPhrase) {
+        state.createState = WalletCreateState::Failed;
+        state.createError =
+            "No live transport is wired — the recovery phrase "
+            "cannot be fetched in this build.";
+        return false;
+    }
+    int64_t extra = state.requestSecretPhrase(password);
+    if (extra == 0) {
+        state.createState = WalletCreateState::Failed;
+        state.createError =
+            "The recovery-phrase request could not be started.";
+        return false;
+    }
+    state.phraseExtra = extra;
+    state.createNeedsCloudPassword = false;
+    state.createState = WalletCreateState::FetchingPhrase;
+    return true;
+}
+
+std::array<int, 3> pickConfirmIndices(uint32_t seed) {
+    // xorshift32: deterministic for tests, seeded from
+    // random_device by the UI. Three distinct positions, sorted.
+    uint32_t x = seed ? seed : 0x9E3779B9u;
+    auto next = [&x]() {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return x;
+    };
+    std::array<int, 3> out{-1, -1, -1};
+    for (int i = 0; i < 3; i++) {
+        int v;
+        do {
+            v = static_cast<int>(next() % 24);
+        } while (v == out[0] || v == out[1]);
+        out[i] = v;
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool checkConfirmAnswers(
+    const std::array<char[32], 24> &words,
+    const std::array<int, 3> &indices,
+    const std::array<std::string, 3> &answers) {
+    for (int q = 0; q < 3; q++) {
+        int idx = indices[q];
+        if (idx < 0 || idx >= 24) return false;
+        std::vector<std::string> entered =
+            wallet::splitPhraseWords(answers[q]);
+        if (entered.size() != 1 ||
+            entered[0] != foldAscii(words[idx]))
+            return false;
+    }
+    return true;
+}
+
+void beginCreateConfirm(WalletUiState &state, uint32_t seed) {
+    std::array<int, 3> idx = pickConfirmIndices(seed);
+    for (int q = 0; q < 3; q++) {
+        state.createConfirmIndices[q] = idx[q];
+        wipeBuffer(state.createConfirmAnswers[q]);
+    }
+    state.createConfirmError.clear();
+    state.createState = WalletCreateState::Confirming;
+    state.screen = WalletScreen::CreateConfirm;
+}
+
+bool finishCreateConfirm(WalletUiState &state) {
+    std::array<int, 3> idx{state.createConfirmIndices[0],
+                           state.createConfirmIndices[1],
+                           state.createConfirmIndices[2]};
+    std::array<std::string, 3> answers{
+        std::string(state.createConfirmAnswers[0]),
+        std::string(state.createConfirmAnswers[1]),
+        std::string(state.createConfirmAnswers[2])};
+    if (!checkConfirmAnswers(state.createPhraseWords, idx, answers)) {
+        state.createConfirmError =
+            "One or more words are wrong — check your written copy "
+            "and try again.";
+        return false;
+    }
+    for (auto &a : state.createConfirmAnswers) wipeBuffer(a);
+    state.createConfirmError.clear();
+    if (!state.createMock) {
+        // The confirmed phrase enables signing for this session
+        // (session memory only, wiped on close). The fetched copy
+        // is wiped below either way. A created phrase has no TON
+        // phrase password.
+        for (int i = 0; i < 24; i++)
+            std::snprintf(state.phraseWords[i],
+                          sizeof state.phraseWords[i], "%s",
+                          state.createPhraseWords[i]);
+        state.phrasePassword.wipe();
+        state.phraseHasPassword = false;
+    }
+    wipePhraseWords(state.createPhraseWords);
+    state.createState = WalletCreateState::Done;
+    state.screen = WalletScreen::CreateWallet;
+    state.toast = state.createMock
+                      ? "Mock wallet created (simulation — no real "
+                        "wallet, no real funds)."
+                      : "Wallet created — recovery phrase confirmed.";
     return true;
 }
 
@@ -507,8 +750,18 @@ void seedMockWallet(WalletUiState &state) {
 
 void openWalletPanel(WalletUiState &state, bool mock) {
     ensureSeeded(state, mock);
+    // Panel load (live only): restore the persisted send journal so
+    // a send left pending by a previous run still shows as pending.
+    if (!mock) loadWalletJournal(state);
     state.panelOpen = true;
     state.screen = WalletScreen::Panel;
+    // Live mode: refresh history + collectibles first pages on panel
+    // open (wallet.md §4 refreshHistory/refreshCollectibles). Mock
+    // mode issues nothing — the labelled mock rows stay untouched.
+    if (!mock) {
+        (void)requestWalletHistory(state);
+        (void)requestWalletNfts(state);
+    }
 }
 
 void openWalletReceive(WalletUiState &state, bool mock) {
@@ -535,6 +788,7 @@ void openWalletSend(WalletUiState &state, bool mock,
                       tonDecimal(amountNano).c_str());
     }
     state.feeNano = mock ? estimateFeeNano(state.amountNano) : -1;
+    resetLiveFeeQuote(state);
     state.screen = recipientAddress.empty() ? WalletScreen::SendRecipient
                                             : WalletScreen::Send;
     // Fetch the sequence number now so it is usually ready by the
@@ -556,6 +810,7 @@ void openWalletSendToUser(WalletUiState &state, bool mock,
     state.sendOutcome = SendOutcome::None;
     state.sendMessage.clear();
     state.feeNano = mock ? estimateFeeNano(state.amountNano) : -1;
+    resetLiveFeeQuote(state);
     state.screen = WalletScreen::Send;
     if (!mock && !state.walletSeqnoKnown && !state.walletSeqnoFetching)
         (void)requestWalletSeqno(state);
@@ -655,6 +910,19 @@ void openWalletImport(WalletUiState &state, bool mock) {
     state.screen = WalletScreen::Import;
 }
 
+void openWalletCreate(WalletUiState &state, bool mock) {
+    ensureSeeded(state, mock);
+    state.panelOpen = true;
+    if (state.createState == WalletCreateState::PhraseReady ||
+        state.createState == WalletCreateState::Confirming) {
+        state.screen = state.createState == WalletCreateState::Confirming
+                           ? WalletScreen::CreateConfirm
+                           : WalletScreen::CreateWallet;
+    } else {
+        state.screen = WalletScreen::CreateWallet;
+    }
+}
+
 void openWalletConflict(WalletUiState &state, bool mock) {
     ensureSeeded(state, mock);
     state.panelOpen = true;
@@ -667,6 +935,18 @@ void closeWallet(WalletUiState &state) {
     state.screen = WalletScreen::None;
     state.sendOutcome = SendOutcome::None;
     state.sendMessage.clear();
+    // Session phrase material never outlives the wallet window:
+    // imported/created words and the phrase password are wiped.
+    // An unfinished creation is abandoned (its phrase copy is
+    // wiped above); a finished one stays Done for the panel.
+    wipeSessionPhrase(state);
+    if (state.createState != WalletCreateState::Done &&
+        state.createState != WalletCreateState::Idle) {
+        state.createState = WalletCreateState::Idle;
+        state.createExtra = 0;
+        state.phraseExtra = 0;
+        state.createNeedsCloudPassword = false;
+    }
 }
 
 void requestOpenWalletPanel() { s_openRequested = true; }
@@ -732,6 +1012,25 @@ void openWalletDebug(WalletUiState &state, const char *value) {
         state.screen = WalletScreen::BackupHub;
     } else if (v == "import") {
         state.screen = WalletScreen::Import;
+    } else if (v == "no-wallet") {
+        state.data.presence = wallet::Presence::Missing;
+        state.data.address.clear();
+        state.data.balanceNano = 0;
+        state.data.history.clear();
+        state.data.collectibles.clear();
+        state.screen = WalletScreen::Panel;
+    } else if (v == "create") {
+        state.data.presence = wallet::Presence::Missing;
+        state.data.address.clear();
+        (void)startWalletCreation(state, true);
+        state.screen = WalletScreen::CreateWallet;
+    } else if (v == "create-phrase") {
+        (void)startWalletCreation(state, true);
+        completeMockWalletCreation(state);
+        state.screen = WalletScreen::CreateWallet;
+    } else if (v == "collectible-transfer") {
+        state.selectedCollectible = 0;
+        state.screen = WalletScreen::CollectibleTransfer;
     } else if (v == "replace") {
         state.screen = WalletScreen::Replace;
     } else if (v == "conflict") {
@@ -786,7 +1085,92 @@ void syncJournalRowToHistory(WalletUiState &state,
     state.data.history.insert(state.data.history.begin(), row);
 }
 
+wallet::JournalEntry toJournalEntry(const PendingSend &p) {
+    wallet::JournalEntry e;
+    e.operationId = p.operationId;
+    e.recipientAddress = p.recipientAddress;
+    e.amountNano = p.amountNano;
+    e.gasless = p.gasless;
+    e.msgHashBase64 = p.msgHashBase64;
+    e.txId = p.txId;
+    e.resolved = p.resolved;
+    e.createdUnix = p.createdUnix;
+    return e;
+}
+
+PendingSend fromJournalEntry(const wallet::JournalEntry &e) {
+    PendingSend p;
+    p.operationId = e.operationId;
+    p.recipientAddress = e.recipientAddress;
+    p.amountNano = e.amountNano;
+    p.gasless = e.gasless;
+    p.msgHashBase64 = e.msgHashBase64;
+    p.txId = e.txId;
+    p.resolved = e.resolved;
+    p.createdUnix = e.createdUnix;
+    return p;
+}
+
+// "op-<n>" -> n, or 0 when the id has another shape.
+int32_t operationSeq(const std::string &operationId) {
+    if (operationId.rfind("op-", 0) != 0) return 0;
+    try {
+        long n = std::stol(operationId.substr(3));
+        return n > 0 && n <= INT32_MAX ? static_cast<int32_t>(n) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 }  // namespace
+
+void loadWalletJournal(WalletUiState &state) {
+    if (state.journalLoaded || state.journalPath.empty()) return;
+    state.journalLoaded = true;
+    std::vector<wallet::JournalEntry> loaded;
+    wallet::JournalLoadStatus status =
+        wallet::loadJournalFile(state.journalPath, loaded);
+    if (status == wallet::JournalLoadStatus::Corrupt) {
+        // Honest empty: the file was there but unreadable. Nothing
+        // is invented to replace it, and the next save rewrites it.
+        state.journalError =
+            "The saved send journal was unreadable and was ignored — "
+            "earlier pending sends may not be shown.";
+        return;
+    }
+    // Advance the id counter past EVERY loaded entry (resolved ones
+    // included) before pruning, so an operation id is never reused.
+    for (const auto &entry : loaded)
+        state.lastSendingId =
+            std::max(state.lastSendingId, operationSeq(entry.operationId));
+    // Reconcile: resolved entries pruned, pending/unknown kept.
+    for (const auto &entry : wallet::reconcileJournal(loaded)) {
+        bool present = false;
+        for (const auto &p : state.pendingSends)
+            if (p.operationId == entry.operationId) present = true;
+        if (present) continue;
+        PendingSend send = fromJournalEntry(entry);
+        state.pendingSends.push_back(send);
+        syncJournalRowToHistory(state, send);
+    }
+}
+
+bool persistWalletJournal(WalletUiState &state) {
+    if (state.journalPath.empty()) return true;  // in-memory only
+    // Never overwrite a journal we have not read: a send submitted
+    // before the panel ever opened must not erase earlier pendings.
+    loadWalletJournal(state);
+    std::vector<wallet::JournalEntry> entries;
+    for (const auto &p : state.pendingSends)
+        entries.push_back(toJournalEntry(p));
+    if (!wallet::saveJournalFile(state.journalPath, entries)) {
+        state.journalError =
+            "The send journal could not be saved — a pending send "
+            "may not survive a restart.";
+        return false;
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------- seqno
 // The wallet sequence number comes from toncenter
@@ -973,6 +1357,90 @@ bool buildTransferBocs(WalletUiState &state,
 #endif
 }
 
+// ---------------------------------------------------------------- fee quote
+// Live fee quotes (wallet.md L5: "live fee quote with revision
+// tracking"). TDLib's TonWallet family has no estimate function
+// (checked td_api.tl: loadTonWalletState, getTonWalletTransactions,
+// sendTonWalletTransfer/Transaction, sendTonCenterApiRequest — no
+// fee/estimate call), so the quote is toncenter trace emulation, the
+// verified shape already in src/wallet/toncenter.{h,cpp} (gram.md
+// §3.7): POST /api/emulate/v1/emulateTrace with the BOC and
+// ignore_chksig, root total_fees is the fee. The BOC emulated is the
+// UNSIGNED transfer (512 zero signature bits): with signature checks
+// ignored the emulator reports the real transfer's fee, while the
+// message itself can never be broadcast or executed — the same
+// safety pattern as the reference's deliberately broken rotation
+// signature (gram.md §7 item 2). The endpoint string is passed as the
+// sendTonCenterApiRequest path (td_api.tl: "the path of the
+// requested endpoint"); that proxy form is unverified live, so any
+// refusal lands in feeError with feeNano left at -1 and the send
+// unblocked — never a faked fee.
+namespace {
+
+std::string feeQuoteKeyFor(const WalletUiState &state) {
+    return state.recipientAddress + "|" +
+           std::to_string(state.amountNano) + "|" + state.commentBuf +
+           "|" + std::to_string(state.walletSeqno) + "|" +
+           std::to_string(state.chainWalletId);
+}
+
+}  // namespace
+
+bool parseFeeQuoteResponse(const std::string &text, int64_t &feeNanoOut,
+                           std::string &errorOut) {
+    if (auto apiError = wallet::ParseApiError(text)) {
+        errorOut = apiError->message.empty()
+                       ? "the wallet service refused the fee quote"
+                       : apiError->message;
+        return false;
+    }
+    std::optional<wallet::EmulatedTrace> trace =
+        wallet::ParseEmulatedTrace(text);
+    if (!trace) {
+        errorOut = "the fee emulation did not succeed";
+        return false;
+    }
+    feeNanoOut = trace->feeNano;
+    errorOut.clear();
+    return true;
+}
+
+bool requestFeeQuote(WalletUiState &state) {
+    if (state.feeFetching) return false;
+    if (state.amountNano <= 0 || state.recipientAddress.empty())
+        return false;
+    // The BOC embeds the seqno; without a known one there is nothing
+    // truthful to emulate. Not latched: retry once the seqno lands.
+    if (!state.walletSeqnoKnown) return false;
+    std::string key = feeQuoteKeyFor(state);
+    if (key == state.feeQuoteKey) return false;  // already attempted
+    if (!state.requestTonCenter) {
+        state.feeQuoteKey = key;
+        state.feeError = "no live transport is wired";
+        return false;
+    }
+    std::string regularBoc, gaslessBoc, error;
+    if (!buildTransferBocs(state, state.recipientAddress,
+                           state.amountNano, state.commentBuf,
+                           regularBoc, gaslessBoc, error)) {
+        state.feeQuoteKey = key;
+        state.feeError = error;
+        return false;
+    }
+    wallet::HttpRequest req = wallet::EmulateTraceRequest(regularBoc);
+    int64_t extra =
+        state.requestTonCenter(req.endpoint, req.post, req.payload);
+    state.feeQuoteKey = key;
+    if (extra == 0) {
+        state.feeError = "the fee-quote request could not be started";
+        return false;
+    }
+    state.feeExtra = extra;
+    state.feeFetching = true;
+    state.feeError.clear();
+    return true;
+}
+
 // Builds the unsigned BOC for a "Move to My Gifts" collectible move
 // (Worker A's TEP-62 NFT-transfer builder, opcode 0x5FCC3D14): the
 // internal message goes to the NFT item contract, and the new owner
@@ -981,8 +1449,9 @@ bool buildTransferBocs(WalletUiState &state,
 // forwarded with the NFT); the attached 0.05 TON covers the item
 // contract's gas, and any excess returns to response_address (the
 // user's wallet). Same seqno gate as transfers.
-bool buildMoveBoc(WalletUiState &state, const std::string &nftAddress,
-                  std::string &regularBoc, std::string &error) {
+bool buildNftBoc(WalletUiState &state, const std::string &nftAddress,
+                 const std::string &newOwner, std::string &regularBoc,
+                 std::string &error) {
 #if defined(TELIM_WALLET_REAL_SEND)
     if (!state.walletSeqnoKnown) {
         if (state.walletSeqnoFetching) {
@@ -1000,7 +1469,7 @@ bool buildMoveBoc(WalletUiState &state, const std::string &nftAddress,
     wallet::NftTransferParams params;
     params.nft_address = nftAddress;
     params.amount_nano = kCollectibleTransferAttachedNano;
-    params.body.new_owner = state.data.address;
+    params.body.new_owner = newOwner;
     params.body.response_address = state.data.address;
     params.body.forward_amount_nano = 0;
     params.body.forward_comment.clear();
@@ -1012,19 +1481,26 @@ bool buildMoveBoc(WalletUiState &state, const std::string &nftAddress,
     params.bounce = true;
     regularBoc = wallet::buildNftTransferBoc(params);
     if (regularBoc.empty()) {
-        error = "Could not build the gift move (check the wallet "
-                "address and balance).";
+        error = "Could not build the NFT transfer (check the "
+                "addresses and balance).";
         return false;
     }
     return true;
 #else
     (void)state;
     (void)nftAddress;
+    (void)newOwner;
     (void)regularBoc;
     error = "The transfer builder is not available in this build — "
             "nothing was moved.";
     return false;
 #endif
+}
+
+bool buildMoveBoc(WalletUiState &state, const std::string &nftAddress,
+                  std::string &regularBoc, std::string &error) {
+    return buildNftBoc(state, nftAddress, state.data.address,
+                       regularBoc, error);
 }
 
 // Loads the real signer from the recovery phrase the user imported
@@ -1045,17 +1521,33 @@ std::optional<wallet::WalletSigner> loadStateSigner(
                    "import your wallet first.";
         return std::nullopt;
     }
+    // The phrase password (when the imported phrase has one) is
+    // held in a SecureBytes; materialise it only for this load and
+    // wipe the transient copy right after.
+    std::string password;
+    if (state.phraseHasPassword && !state.phrasePassword.empty())
+        password.assign(
+            reinterpret_cast<const char *>(state.phrasePassword.data()),
+            state.phrasePassword.size());
     wallet::SignerKeys keys;
     wallet::KeyLoadResult r =
-        wallet::loadSignerKeys(words, "", keys);
+        wallet::loadSignerKeys(words, password, keys);
+    if (!password.empty()) {
+        volatile char *p = password.data();
+        for (size_t i = 0; i < password.size(); i++) p[i] = '\0';
+        password.clear();
+    }
     if (r != wallet::KeyLoadResult::Ok) {
         if (r == wallet::KeyLoadResult::DemoPhraseRefused) {
             errorOut = "The stored phrase is the public demo phrase — "
                        "it can never sign.";
         } else {
-            errorOut = "The stored phrase could not be loaded — check "
-                       "the words, or the phrase needs a password "
-                       "(not supported yet).";
+            errorOut = wallet::mnemonicNeedsPassword(words) &&
+                               !state.phraseHasPassword
+                           ? "The stored phrase is password-protected "
+                             "— re-import it with its phrase password."
+                           : "The stored phrase could not be loaded — "
+                             "check the words and phrase password.";
         }
         return std::nullopt;
     }
@@ -1139,6 +1631,9 @@ SendOutcome submitSignedTransfer(WalletUiState &state,
         state.toast = state.sendMessage;
         return state.sendOutcome;
     }
+    // Load first so lastSendingId is past every persisted operation
+    // id and this send can never reuse one from a previous run.
+    loadWalletJournal(state);
     int32_t sendingId = ++state.lastSendingId;
     SignedTransfer transfer;
     transfer.userId = state.recipientUserId;
@@ -1162,15 +1657,19 @@ SendOutcome submitSignedTransfer(WalletUiState &state,
     state.walletSeqnoKnown = false;
     state.walletSeqno = -1;
     // Journal the send (wallet.md §7 item 8): the operation id lets
-    // the outcome be reconciled later, including across restarts
-    // once the journal is persisted (follow-up).
+    // the outcome be reconciled later, including across restarts —
+    // the entry is persisted before the outcome is known, so a crash
+    // or restart from here still shows it as pending.
+    loadWalletJournal(state);
     PendingSend journal;
     journal.operationId = "op-" + std::to_string(sendingId);
     journal.recipientAddress = state.recipientAddress;
     journal.amountNano = state.amountNano;
     journal.gasless = !gaslessBocBase64.empty();
+    journal.createdUnix = static_cast<int64_t>(std::time(nullptr));
     state.pendingSends.push_back(journal);
     syncJournalRowToHistory(state, journal);
+    (void)persistWalletJournal(state);
     state.sendExtra = extra;
     state.sendOutcome = SendOutcome::Pending;
     state.sendMessage =
@@ -1180,57 +1679,117 @@ SendOutcome submitSignedTransfer(WalletUiState &state,
     return state.sendOutcome;
 }
 
-void submitCollectibleMove(WalletUiState &state,
-                           wallet::ISigner &signer) {
+namespace {
+
+// Shared collectible NFT-transfer submit: build (TEP-62) -> sign ->
+// submitTransaction -> journal. `isTransfer` distinguishes the
+// "Transfer collectible" screen (new owner = entered recipient)
+// from "Move to My Gifts" (new owner = the user's own wallet) for
+// state wording; the wire path is identical. Returns the outcome
+// state; `errorOut` carries the refusal text.
+GiftMoveState submitNftTransfer(WalletUiState &state,
+                                wallet::ISigner &signer,
+                                const std::string &newOwner,
+                                bool isTransfer,
+                                std::string &errorOut) {
+    errorOut.clear();
     if (state.selectedCollectible < 0 ||
         state.selectedCollectible >=
             (int)state.data.collectibles.size()) {
-        state.giftMoveState = GiftMoveState::Blocked;
-        return;
+        errorOut = "Collectible not found — nothing was sent.";
+        return GiftMoveState::Blocked;
     }
     if (state.data.balanceNano < kCollectibleTransferAttachedNano) {
-        state.giftMoveState = GiftMoveState::Shortfall;
-        return;
+        errorOut = "Insufficient balance for the attached 0.05 TON.";
+        return GiftMoveState::Shortfall;
     }
-    // The move is an NFT transfer of the collectible to the user's
-    // own wallet (TEP-62, opcode 0x5FCC3D14 — Worker A's
-    // buildNftTransferBoc), not a plain transfer to the item
-    // contract: a plain transfer would not move the NFT at all.
+    // An NFT transfer of the collectible item (TEP-62, opcode
+    // 0x5FCC3D14 — buildNftTransferBoc), not a plain transfer to
+    // the item contract: a plain transfer would not move the NFT.
     std::string regularBoc, error;
-    if (!buildMoveBoc(
+    if (!buildNftBoc(
             state,
             state.data.collectibles[state.selectedCollectible].address,
-            regularBoc, error)) {
-        state.giftMoveState = GiftMoveState::Refused;
-        state.toast = error;
-        return;
+            newOwner, regularBoc, error)) {
+        errorOut = error;
+        return GiftMoveState::Refused;
     }
     std::string signedOut;
     wallet::SignResult r = signer.sign(regularBoc, signedOut);
     std::string message;
     (void)mapSignResult(r, message);
     if (r != wallet::SignResult::Ok) {
-        state.giftMoveState = GiftMoveState::Refused;
-        state.toast = message;
-        return;
+        errorOut = message;
+        return GiftMoveState::Refused;
     }
     if (!state.submitTransaction) {
-        state.giftMoveState = GiftMoveState::Refused;
-        state.toast = "No live transport is wired — nothing was moved.";
-        return;
+        errorOut = isTransfer
+                       ? "No live transport is wired — nothing was "
+                         "transferred."
+                       : "No live transport is wired — nothing was "
+                         "moved.";
+        return GiftMoveState::Refused;
     }
     int64_t extra = state.submitTransaction(signedOut, "");
     if (extra == 0) {
-        state.giftMoveState = GiftMoveState::Refused;
-        state.toast = "The move could not be submitted.";
-        return;
+        errorOut = isTransfer ? "The transfer could not be submitted."
+                              : "The move could not be submitted.";
+        return GiftMoveState::Refused;
     }
     // Single-use sequence number (see submitSignedTransfer).
     state.walletSeqnoKnown = false;
     state.walletSeqno = -1;
     state.txExtra = extra;
-    state.giftMoveState = GiftMoveState::Pending;
-    state.toast = "Move submitted — outcome unknown, shown as pending.";
+    state.txIsCollectibleTransfer = isTransfer;
+    // Journal the operation like a send (wallet.md §7 item 8): the
+    // outcome is reconciled by @extra in applyTonWalletResponse;
+    // unknown stays Pending, never sent or failed.
+    PendingSend journal;
+    journal.operationId =
+        "op-" + std::to_string(++state.lastSendingId);
+    journal.recipientAddress = newOwner;
+    journal.amountNano = kCollectibleTransferAttachedNano;
+    journal.collectible = true;
+    state.pendingSends.push_back(journal);
+    syncJournalRowToHistory(state, journal);
+    return GiftMoveState::Pending;
+}
+
+}  // namespace
+
+void submitCollectibleMove(WalletUiState &state,
+                           wallet::ISigner &signer) {
+    std::string error;
+    state.giftMoveState = submitNftTransfer(
+        state, signer, state.data.address, false, error);
+    state.toast = state.giftMoveState == GiftMoveState::Pending
+                      ? "Move submitted — outcome unknown, shown as "
+                        "pending."
+                      : error;
+}
+
+void submitCollectibleTransfer(WalletUiState &state,
+                               wallet::ISigner &signer) {
+    std::string recipient = state.collectibleRecipient;
+    if (!wallet::isValidTonAddress(recipient)) {
+        state.collectibleTransferState = GiftMoveState::Refused;
+        state.collectibleTransferError =
+            "That address does not look like a valid TON address — "
+            "nothing was transferred.";
+        state.toast = state.collectibleTransferError;
+        return;
+    }
+    std::string error;
+    state.collectibleTransferState =
+        submitNftTransfer(state, signer, recipient, true, error);
+    if (state.collectibleTransferState == GiftMoveState::Pending) {
+        state.collectibleTransferError.clear();
+        state.toast = "Collectible transfer submitted — outcome "
+                      "unknown, shown as pending.";
+    } else {
+        state.collectibleTransferError = error;
+        state.toast = error;
+    }
 }
 
 SendOutcome submitTonConnectRequest(WalletUiState &state,
@@ -1251,6 +1810,113 @@ SendOutcome submitTonConnectRequest(WalletUiState &state,
     return SendOutcome::NotSent;
 }
 
+// ---------------------------------------------------------------- history / collectibles
+bool requestWalletHistory(WalletUiState &state, bool loadMore) {
+    if (state.historyLoading) return false;
+    if (loadMore && state.historyNextOffset.empty()) return false;
+    if (!state.requestHistory) {
+        state.historyError =
+            "No live transport is wired — history cannot be loaded.";
+        return false;
+    }
+    int64_t extra = state.requestHistory(
+        loadMore ? state.historyNextOffset : std::string(),
+        kWalletHistoryPageLimit);
+    if (extra == 0) {
+        state.historyError = "The history request could not be started.";
+        return false;
+    }
+    state.historyExtra = extra;
+    state.historyLoading = true;
+    state.historyAppend = loadMore;
+    state.historyError.clear();
+    return true;
+}
+
+bool requestWalletNfts(WalletUiState &state, bool loadMore) {
+    if (state.nftsLoading) return false;
+    if (loadMore && state.nftsNextOffset.empty()) return false;
+    if (!state.requestNfts) {
+        state.nftsError =
+            "No live transport is wired — collectibles cannot be "
+            "loaded.";
+        return false;
+    }
+    int64_t extra = state.requestNfts(
+        loadMore ? state.nftsNextOffset : std::string(),
+        kWalletNftsPageLimit);
+    if (extra == 0) {
+        state.nftsError =
+            "The collectibles request could not be started.";
+        return false;
+    }
+    state.nftsExtra = extra;
+    state.nftsLoading = true;
+    state.nftsAppend = loadMore;
+    state.nftsError.clear();
+    return true;
+}
+
+namespace {
+
+// Applies one mapped history page. First page replaces the list but
+// keeps unresolved journal rows (op-*) the server page does not know
+// yet, newest first; load-more appends, deduped by transaction id.
+void applyHistoryPage(WalletUiState &state,
+                      const wallet::WalletHistoryPage &page,
+                      bool append) {
+    if (page.hasGramAmount)
+        state.data.balanceNano = page.gramAmountNano;
+    if (!append) {
+        std::vector<wallet::TxItem> kept;
+        for (const auto &tx : state.data.history) {
+            bool journalRow = tx.id.rfind("op-", 0) == 0;
+            bool inPage = false;
+            for (const auto &item : page.items)
+                if (!item.id.empty() && item.id == tx.id) inPage = true;
+            if (journalRow && !inPage) kept.push_back(tx);
+        }
+        state.data.history = kept;
+        state.data.history.insert(state.data.history.end(),
+                                  page.items.begin(), page.items.end());
+    } else {
+        for (const auto &item : page.items) {
+            bool duplicate = false;
+            if (!item.id.empty())
+                for (const auto &tx : state.data.history)
+                    if (tx.id == item.id) duplicate = true;
+            if (!duplicate) state.data.history.push_back(item);
+        }
+    }
+    state.historyNextOffset = page.nextOffset;
+    state.historyLoaded = true;
+    state.historyError.clear();
+    state.hasData = true;
+}
+
+// Applies one mapped NFT page: first page replaces, load-more
+// appends deduped by NFT address.
+void applyNftsPage(WalletUiState &state,
+                   const wallet::WalletNftsPage &page, bool append) {
+    if (!append) {
+        state.data.collectibles = page.items;
+    } else {
+        for (const auto &item : page.items) {
+            bool duplicate = false;
+            if (!item.address.empty())
+                for (const auto &c : state.data.collectibles)
+                    if (c.address == item.address) duplicate = true;
+            if (!duplicate) state.data.collectibles.push_back(item);
+        }
+    }
+    state.nftsNextOffset = page.nextOffset;
+    state.nftsLoaded = true;
+    state.nftsError.clear();
+    state.hasData = true;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------- TDLib routing
 // Reconciles one journalled send against a TonWalletTransferResult
 // (or an error frame). `txId` empty + no error means the transaction
@@ -1260,7 +1926,7 @@ void reconcileSendResult(WalletUiState &state, const Json &result,
                          bool isError, const std::string &errorText) {
     PendingSend *entry = nullptr;
     for (auto &p : state.pendingSends) {
-        if (!p.resolved && p.msgHashBase64.empty()) {
+        if (!p.collectible && !p.resolved && p.msgHashBase64.empty()) {
             entry = &p;  // the in-flight send (no msg_hash yet)
             break;
         }
@@ -1284,6 +1950,7 @@ void reconcileSendResult(WalletUiState &state, const Json &result,
                                           entry->operationId;
                                }),
                 state.pendingSends.end());
+            (void)persistWalletJournal(state);
         }
         state.sendExtra = 0;
         return;
@@ -1301,6 +1968,7 @@ void reconcileSendResult(WalletUiState &state, const Json &result,
         entry->msgHashBase64 = state.sendMsgHash;
         entry->txId = txId;
         entry->resolved = confirmed;
+        (void)persistWalletJournal(state);
     }
     if (confirmed) {
         state.sendTxId = txId;
@@ -1308,7 +1976,26 @@ void reconcileSendResult(WalletUiState &state, const Json &result,
         state.sendMessage = txId.empty()
                                 ? "Transfer confirmed."
                                 : "Transfer confirmed — tx " + txId + ".";
-        if (entry) syncJournalRowToHistory(state, *entry);
+        // Map the confirmed tonWalletTransaction into history,
+        // replacing the journal's pending row when there is one.
+        wallet::TxItem row;
+        if (wallet::parseTonWalletTransaction(*tx, row) &&
+            !row.id.empty()) {
+            bool replaced = false;
+            for (auto &item : state.data.history) {
+                if (item.id == row.id ||
+                    (entry && item.id == entry->operationId)) {
+                    item = row;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                state.data.history.insert(state.data.history.begin(),
+                                          row);
+        } else if (entry) {
+            syncJournalRowToHistory(state, *entry);
+        }
     } else {
         state.sendOutcome = SendOutcome::Pending;
         state.sendMessage =
@@ -1329,9 +2016,15 @@ bool applyTonWalletUpdate(WalletUiState &state, const Json &frame) {
         const Json *amount = s->find("gram_amount");
         const Json *creating = s->find("is_being_created");
         const Json *backup = s->find("is_backup_enabled");
+        const Json *canBackup = s->find("can_enable_backup");
+        const Json *canExport = s->find("can_export_phrase");
         if (address) state.data.address = address->asString();
         if (amount) state.data.balanceNano = amount->asInt();
         if (backup) state.backupEnabled = backup->asBool(false);
+        if (canBackup)
+            state.canEnableBackup = canBackup->asBool(false);
+        if (canExport)
+            state.canExportPhrase = canExport->asBool(false);
         if (creating && creating->asBool(false)) {
             state.data.presence = wallet::Presence::Provisioning;
         } else if (state.data.address.empty()) {
@@ -1340,6 +2033,16 @@ bool applyTonWalletUpdate(WalletUiState &state, const Json &frame) {
             state.data.presence = wallet::Presence::Ready;
         }
         state.hasData = true;
+        // Creation progress: once the wallet is ready and the
+        // phrase can be exported, fetch it (empty password first;
+        // a PASSWORD_MISSING error asks for the cloud password).
+        if (state.createState == WalletCreateState::Creating &&
+            !state.createMock &&
+            state.data.presence == wallet::Presence::Ready &&
+            state.canExportPhrase && state.phraseExtra == 0 &&
+            state.requestSecretPhrase) {
+            (void)requestCreatedPhrase(state, "");
+        }
         return true;
     }
     if (type == "updateTonWalletGaslessTransfersInfo") {
@@ -1363,13 +2066,98 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
     if (!extra) return false;
     int64_t extraId = extra->asInt();
     std::string type = frame.tdType();
+    if (type == "tonWalletTransactions") {
+        if (state.historyExtra == 0 || extraId != state.historyExtra)
+            return false;
+        bool append = state.historyAppend;
+        state.historyExtra = 0;
+        state.historyLoading = false;
+        state.historyAppend = false;
+        wallet::WalletHistoryPage page;
+        if (wallet::parseTonWalletTransactions(frame, page)) {
+            applyHistoryPage(state, page, append);
+        } else {
+            state.historyError =
+                "The wallet service answered with unreadable history.";
+        }
+        return true;
+    }
+    if (type == "tonNfts") {
+        if (state.nftsExtra == 0 || extraId != state.nftsExtra)
+            return false;
+        bool append = state.nftsAppend;
+        state.nftsExtra = 0;
+        state.nftsLoading = false;
+        state.nftsAppend = false;
+        wallet::WalletNftsPage page;
+        if (wallet::parseTonNfts(frame, page)) {
+            applyNftsPage(state, page, append);
+        } else {
+            state.nftsError =
+                "The wallet service answered with unreadable "
+                "collectibles.";
+        }
+        return true;
+    }
+    if (type == "userTonWalletAddress" && state.createExtra != 0 &&
+        extraId == state.createExtra) {
+        // createUserTonWallet answered with the wallet address.
+        // Provisioning may still be running (is_being_created);
+        // the phrase fetch starts from updateTonWalletState once
+        // can_export_phrase is true, or manually from the screen.
+        const Json *address = frame.find("wallet_address");
+        if (address && !address->asString().empty()) {
+            state.createdAddress = address->asString();
+            if (state.data.address.empty())
+                state.data.address = state.createdAddress;
+        }
+        state.createExtra = 0;
+        if (state.createState == WalletCreateState::Creating &&
+            state.canExportPhrase && state.phraseExtra == 0 &&
+            state.requestSecretPhrase) {
+            (void)requestCreatedPhrase(state, "");
+        }
+        return true;
+    }
+    if (type == "tonWalletSecretPhrase" && state.phraseExtra != 0 &&
+        extraId == state.phraseExtra) {
+        state.phraseExtra = 0;
+        wipeBuffer(state.createCloudPasswordBuf);
+        const Json *phrase = frame.find("secret_phrase");
+        std::vector<std::string> words =
+            phrase ? wallet::splitPhraseWords(phrase->asString())
+                   : std::vector<std::string>{};
+        // The phrase itself is never logged or persisted; it is
+        // validated for shape only here (the server issued it).
+        if (words.size() != 24 ||
+            !wallet::validateMnemonic(words) ||
+            wallet::isDemoPhrase(words)) {
+            wipePhraseWords(state.createPhraseWords);
+            state.createState = WalletCreateState::Failed;
+            state.createError =
+                "Telegram returned an unusable recovery phrase — "
+                "nothing was stored. Try creating again.";
+            return true;
+        }
+        for (size_t i = 0; i < words.size(); i++)
+            std::snprintf(state.createPhraseWords[i],
+                          sizeof state.createPhraseWords[i], "%s",
+                          words[i].c_str());
+        state.createNeedsCloudPassword = false;
+        state.createError.clear();
+        state.createState = WalletCreateState::PhraseReady;
+        if (state.panelOpen)
+            state.screen = WalletScreen::CreateWallet;
+        return true;
+    }
     if (type == "tonWalletTransferResult") {
         if (state.sendExtra != 0 && extraId == state.sendExtra) {
             reconcileSendResult(state, frame, false, "");
             return true;
         }
         if (state.txExtra != 0 && extraId == state.txExtra) {
-            // Collectible move result: same three-way shape.
+            // Collectible move/transfer result: same three-way
+            // shape, reconciled against the journal entry.
             const Json *tx = frame.find("transaction");
             bool confirmed = tx && !tx->isNull();
             std::string txId;
@@ -1377,22 +2165,89 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
                 const Json *id = tx->find("id");
                 if (id) txId = id->asString();
             }
+            const Json *msgHash = frame.find("msg_hash");
+            for (auto &entry : state.pendingSends) {
+                if (entry.collectible && !entry.resolved &&
+                    entry.msgHashBase64.empty()) {
+                    if (msgHash)
+                        entry.msgHashBase64 = msgHash->asString();
+                    entry.txId = txId;
+                    entry.resolved = confirmed;
+                    if (confirmed)
+                        syncJournalRowToHistory(state, entry);
+                    break;
+                }
+            }
             state.txExtra = 0;
+            const bool isTransfer = state.txIsCollectibleTransfer;
+            state.txIsCollectibleTransfer = false;
+            GiftMoveState &slot = isTransfer
+                                      ? state.collectibleTransferState
+                                      : state.giftMoveState;
             if (confirmed) {
-                state.giftMoveState = GiftMoveState::None;
-                state.toast = txId.empty()
-                                  ? "Gift moved."
-                                  : "Gift moved — tx " + txId + ".";
-            } else {
-                state.giftMoveState = GiftMoveState::Pending;
+                slot = GiftMoveState::None;
                 state.toast =
-                    "Move submitted — outcome unknown, shown as pending.";
+                    (isTransfer ? "Collectible transferred"
+                                : "Gift moved") +
+                    (txId.empty() ? std::string(".")
+                                  : " — tx " + txId + ".");
+            } else {
+                slot = GiftMoveState::Pending;
+                state.toast =
+                    (isTransfer ? "Transfer" : "Move") +
+                    std::string(" submitted — outcome unknown, "
+                                "shown as pending.");
             }
             return true;
         }
         return false;
     }
     if (type == "text") {
+        // toncenter emulateTrace response (live fee quote): the raw
+        // toncenter JSON body arrives as the Text payload.
+        if (state.feeExtra != 0 && extraId == state.feeExtra) {
+            state.feeExtra = 0;
+            state.feeFetching = false;
+            if (feeQuoteKeyFor(state) != state.feeQuoteKey) {
+                // The send changed while quoting (amount/comment/
+                // seqno): discard the stale quote and let the
+                // confirm box ask again for the current send.
+                state.feeQuoteKey.clear();
+                return true;
+            }
+            const Json *text = frame.find("text");
+            int64_t fee = -1;
+            std::string parseError;
+            if (text &&
+                parseFeeQuoteResponse(text->asString(), fee, parseError)) {
+                state.feeNano = fee;
+                state.feeFromLiveQuote = true;
+                state.feeError.clear();
+                state.amountError = sendAmountError(
+                    state.amountNano, state.data.balanceNano, fee);
+                if (state.confirmedFeeNano < 0) {
+                    // First quote for this send, still on the confirm
+                    // box: the confirm press confirms this displayed
+                    // fee. A later DIFFERENT quote needs the explicit
+                    // re-confirmation below (feeChanged).
+                    state.confirmedFeeNano = fee;
+                } else if (fee != state.confirmedFeeNano) {
+                    state.feeChanged = true;
+                }
+            } else {
+                // Quote failure never blocks the send and never
+                // invents a fee: unavailable, with the reason shown.
+                state.feeNano = -1;
+                state.feeFromLiveQuote = false;
+                if (state.confirmedFeeNano >= 0 &&
+                    state.confirmedFeeNano != state.feeNano)
+                    state.feeChanged = true;
+                state.feeError = parseError.empty()
+                                     ? "the fee quote failed"
+                                     : parseError;
+            }
+            return true;
+        }
         // toncenter getWalletInformation response (seqno fetch):
         // the raw toncenter JSON body arrives as the Text payload.
         if (state.seqnoExtra != 0 && extraId == state.seqnoExtra) {
@@ -1423,6 +2278,23 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
     if (type == "error") {
         const Json *message = frame.find("message");
         std::string text = message ? message->asString() : "";
+        if (state.historyExtra != 0 && extraId == state.historyExtra) {
+            state.historyExtra = 0;
+            state.historyLoading = false;
+            state.historyAppend = false;
+            state.historyError =
+                text.empty() ? "Loading history failed." : text;
+            return true;
+        }
+        if (state.nftsExtra != 0 && extraId == state.nftsExtra) {
+            state.nftsExtra = 0;
+            state.nftsLoading = false;
+            state.nftsAppend = false;
+            state.nftsError = text.empty()
+                                  ? "Loading collectibles failed."
+                                  : text;
+            return true;
+        }
         if (state.seqnoExtra != 0 && extraId == state.seqnoExtra) {
             state.seqnoExtra = 0;
             state.walletSeqnoFetching = false;
@@ -1432,15 +2304,70 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
                                    : text;
             return true;
         }
+        if (state.feeExtra != 0 && extraId == state.feeExtra) {
+            state.feeExtra = 0;
+            state.feeFetching = false;
+            state.feeNano = -1;
+            state.feeFromLiveQuote = false;
+            state.feeError = text.empty() ? "the fee quote failed" : text;
+            return true;
+        }
         if (state.sendExtra != 0 && extraId == state.sendExtra) {
             reconcileSendResult(state, frame, true, text);
             return true;
         }
         if (state.txExtra != 0 && extraId == state.txExtra) {
             state.txExtra = 0;
-            state.giftMoveState = GiftMoveState::Refused;
-            state.toast = text.empty() ? "The move failed."
-                                       : "The move failed: " + text;
+            const bool isTransfer = state.txIsCollectibleTransfer;
+            state.txIsCollectibleTransfer = false;
+            // Drop the unresolved journal entry's pending row.
+            for (auto &entry : state.pendingSends) {
+                if (entry.collectible && !entry.resolved &&
+                    entry.msgHashBase64.empty()) {
+                    for (auto &tx : state.data.history)
+                        if (tx.id == entry.operationId)
+                            tx.status = "Failed";
+                    entry.resolved = true;
+                    break;
+                }
+            }
+            GiftMoveState &slot = isTransfer
+                                      ? state.collectibleTransferState
+                                      : state.giftMoveState;
+            slot = GiftMoveState::Refused;
+            state.toast =
+                (isTransfer ? "The transfer failed" : "The move failed") +
+                (text.empty() ? std::string(".") : ": " + text);
+            if (isTransfer) state.collectibleTransferError = state.toast;
+            return true;
+        }
+        if (state.createExtra != 0 && extraId == state.createExtra) {
+            state.createExtra = 0;
+            state.createState = WalletCreateState::Failed;
+            state.createError =
+                text.empty() ? "Wallet creation failed."
+                             : "Wallet creation failed: " + text;
+            state.toast = state.createError;
+            return true;
+        }
+        if (state.phraseExtra != 0 && extraId == state.phraseExtra) {
+            state.phraseExtra = 0;
+            wipeBuffer(state.createCloudPasswordBuf);
+            if (text == "PASSWORD_MISSING") {
+                // td_api.tl:17782 — retry with the cloud password.
+                state.createNeedsCloudPassword = true;
+                state.createState = WalletCreateState::FetchingPhrase;
+                state.createError =
+                    "Enter your Telegram cloud password to fetch "
+                    "the recovery phrase.";
+            } else {
+                state.createState = WalletCreateState::Failed;
+                state.createError =
+                    text.empty()
+                        ? "Fetching the recovery phrase failed."
+                        : "Fetching the recovery phrase failed: " + text;
+            }
+            state.toast = state.createError;
             return true;
         }
         return false;
@@ -1504,6 +2431,12 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
         note(ui, p == Presence::Provisioning
                      ? "Provisioning… your wallet is being created."
                      : "Loading wallet…");
+        if (p == Presence::Provisioning &&
+            state.createState != WalletCreateState::Idle &&
+            state.createState != WalletCreateState::Done) {
+            if (actionRow(ui, "Show creation progress", false))
+                state.screen = WalletScreen::CreateWallet;
+        }
         cui_dialog_end(ui);
         return;
     }
@@ -1516,8 +2449,18 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
     }
     if (p == Presence::Missing) {
         cui_heading(ui, "No wallet yet", 3);
-        note(ui, "This account has no wallet. Creating one is not "
-                 "built yet in this version.");
+        note(ui, "This account has no TON wallet yet. Create one to "
+                 "send and receive TON, or import an existing "
+                 "recovery phrase.");
+        if (mock)
+            note(ui, "Mock mode: creation is simulated with demo "
+                     "words — no real wallet is created.");
+        if (actionRow(ui, "Create wallet", true)) {
+            (void)startWalletCreation(state, mock);
+            state.screen = WalletScreen::CreateWallet;
+        }
+        if (actionRow(ui, "Import existing wallet", false))
+            state.screen = WalletScreen::Import;
         if (actionRow(ui, "Close", false)) closeWallet(state);
         cui_dialog_end(ui);
         return;
@@ -1573,6 +2516,17 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
         if (!state.sendMsgHash.empty())
             noteStr(ui, "Message hash: " + state.sendMsgHash);
     }
+    if (!state.journalError.empty()) noteStr(ui, state.journalError);
+    {
+        int pendingJournal = 0;
+        for (const auto &p : state.pendingSends)
+            if (!p.resolved) pendingJournal++;
+        if (pendingJournal > 0 &&
+            state.sendOutcome != SendOutcome::Pending)
+            noteStr(ui, std::to_string(pendingJournal) +
+                            " earlier send(s) still pending — outcome "
+                            "unknown, shown in the history below.");
+    }
     cui_separator(ui);
     // Info island (L2.7).
     if (!state.backupEnabled && !state.protectRowDismissed) {
@@ -1594,6 +2548,15 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
     }
     drawPanelMenu(ui, state, mock);
     cui_separator(ui);
+    // Tab-open fetch: panel open already requests both first pages;
+    // this covers reaching the panel by another path. Guarded by
+    // loaded/loading/error so a frame loop never refires a request.
+    if (!mock && state.panelTab == 1 && !state.nftsLoaded &&
+        !state.nftsLoading && state.nftsError.empty())
+        (void)requestWalletNfts(state);
+    if (!mock && state.panelTab == 0 && !state.historyLoaded &&
+        !state.historyLoading && state.historyError.empty())
+        (void)requestWalletHistory(state);
     // Tabs (control 6): Collectibles tab only when collectibles exist.
     bool hasCol = state.data.hasCollectibles();
     if (hasCol) {
@@ -1614,29 +2577,60 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
                 state.screen = WalletScreen::CollectiblePreview;
             }
         }
+        if (state.nftsLoading) note(ui, "Loading collectibles…");
+        if (!state.nftsError.empty())
+            noteStr(ui, "Collectibles: " + state.nftsError);
+        if (!mock && !state.nftsNextOffset.empty() &&
+            smallButton(ui, "Load more collectibles",
+                        state.nftsLoading))
+            (void)requestWalletNfts(state, true);
+        cui_dialog_footer_begin(ui);
+        if (smallButton(ui, "Close")) closeWallet(state);
+        cui_dialog_footer_end(ui);
         cui_dialog_end(ui);
         return;
     }
+    if (!mock && state.nftsLoading && !state.nftsLoaded)
+        note(ui, "Loading collectibles…");
+    if (!mock && !state.nftsError.empty())
+        noteStr(ui, "Collectibles: " + state.nftsError);
+    if (!mock && state.historyLoading && !state.historyLoaded)
+        note(ui, "Loading history…");
+    if (!mock && !state.historyError.empty())
+        noteStr(ui, "History: " + state.historyError);
     // History list with date grouping (control 7) + hidden-below strip.
     int hidden = 0;
     std::string lastDate;
     bool any = false;
     for (size_t i = 0; i < state.data.history.size(); i++) {
         const auto &tx = state.data.history[i];
-        if (tx.amountNano < kWalletMinTransferNano) {
+        // The below-minimum strip hides small plain transfers only;
+        // collectible/key/unknown rows carry no meaningful TON
+        // amount and must stay visible.
+        bool plainTransfer =
+            tx.kind.empty() ||
+            tx.kind == "tonWalletTransactionTypeTransfer" ||
+            tx.kind == "tonWalletTransactionTypeOnRampDeposit";
+        if (plainTransfer && tx.amountNano < kWalletMinTransferNano) {
             hidden++;
             continue;
         }
         any = true;
         if (tx.date != lastDate) {
             lastDate = tx.date;
-            cui_heading(ui, tx.date.c_str(), 4);
+            if (!tx.date.empty()) cui_heading(ui, tx.date.c_str(), 4);
         }
         std::string sign = tx.incoming ? "+" : "-";
-        std::string label = sign + tonDecimal(tx.amountNano) + " TON";
-        if (!tx.comment.empty()) label += " — " + tx.comment;
+        std::string label;
+        if (!tx.title.empty()) label += tx.title + " · ";
+        label += sign + tonDecimal(tx.amountNano) + " TON";
+        if (tx.commentEncrypted)
+            label += " — encrypted comment";
+        else if (!tx.comment.empty())
+            label += " — " + tx.comment;
         if (tx.isCollectible && !tx.giftName.empty())
             label += " (" + tx.giftName + ")";
+        if (tx.isSuspectedSpam) label += " · suspected spam";
         label += " · " + tx.status;
         if (actionRow(ui, label.c_str(), false)) {
             state.selectedTx = (int)i;
@@ -1647,7 +2641,12 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
     if (hidden > 0)
         noteStr(ui, "Transactions below 0.1 TON are hidden (" +
                         std::to_string(hidden) + " hidden).");
+    if (!mock && !state.historyNextOffset.empty() &&
+        smallButton(ui, "Load more transactions", state.historyLoading))
+        (void)requestWalletHistory(state, true);
     if (!any) {
+        if (!mock && state.historyLoaded && state.historyError.empty())
+            note(ui, "No transactions yet.");
         // About face (L2.5): three feature entries, empty history.
         cui_heading(ui, "About this wallet", 3);
         note(ui, "Instant transfers — send TON to any Telegram user or "
@@ -1848,6 +2847,7 @@ void refreshSendAmount(WalletUiState &state, bool mock) {
     state.amountError =
         sendAmountError(nano, state.data.balanceNano, state.feeNano);
     state.feeNano = mock ? estimateFeeNano(nano) : -1;
+    if (!mock) resetLiveFeeQuote(state);
 }
 
 void drawSendBox(cui_ctx *ui, WalletUiState &state, bool mock) {
@@ -1911,9 +2911,9 @@ void drawSendBox(cui_ctx *ui, WalletUiState &state, bool mock) {
     if (smallButton(ui, state.amountInFiat ? "Swap to TON" : "Swap to fiat"))
         state.amountInFiat = !state.amountInFiat;
     labelRow(ui, "Fee", feeLabel(state));
-    if (state.feeNano < 0)
-        note(ui, "Live fee estimation is not built yet in this "
-                 "version.");
+    if (state.feeNano < 0 && !mock)
+        note(ui, "The live fee is quoted on the confirm screen; a "
+                 "missing quote never blocks the send.");
     if (!state.commentBuf[0]) {
         note(ui, "No comment.");
     } else {
@@ -2005,6 +3005,23 @@ void drawSendConfirm(cui_ctx *ui, WalletUiState &state, bool mock) {
             note(ui, "The wallet sequence number is not known yet.");
         }
     }
+    // Live fee quote on confirm open (once per distinct send; the
+    // key covers recipient/amount/comment/seqno, so editing the
+    // comment here re-quotes). Mock mode keeps the labelled mock
+    // estimate and makes no request.
+    if (!mock && state.feeFromLiveQuote &&
+        feeQuoteKeyFor(state) != state.feeQuoteKey) {
+        // Send edited since the quote: the old estimate no longer
+        // describes this send — drop it and re-quote below.
+        state.feeNano = -1;
+        state.feeFromLiveQuote = false;
+    }
+    if (!mock) (void)requestFeeQuote(state);
+    if (!mock && state.feeNano < 0 && !state.feeFetching &&
+        !state.feeError.empty())
+        noteStr(ui, "Fee unavailable (" + state.feeError +
+                        ") — you can still send; the network fee is "
+                        "deducted on-chain.");
     if (state.feeChanged || state.feeNano != state.confirmedFeeNano) {
         note(ui, "The fee changed since the quote — please confirm "
                  "again.");
@@ -2124,6 +3141,7 @@ void drawTxDetails(cui_ctx *ui, WalletUiState &state, bool mock) {
         return;
     }
     const auto &tx = state.data.history[idx];
+    if (!tx.title.empty()) cui_heading(ui, tx.title.c_str(), 3);
     std::string sign = tx.incoming ? "+" : "-";
     cui_heading(ui, (sign + tonDecimal(tx.amountNano) + " TON").c_str(), 2);
     if (state.data.fiatRate > 0)
@@ -2131,8 +3149,14 @@ void drawTxDetails(cui_ctx *ui, WalletUiState &state, bool mock) {
                                        state.currency));
     if (tx.isCollectible && !tx.giftName.empty())
         noteStr(ui, "On-chain gift: " + tx.giftName);
-    // Comment bubble; encrypted comments show a locked cover (L7).
-    if (tx.comment.empty()) {
+    if (tx.isSuspectedSpam)
+        note(ui, "This transaction is suspected to be spam.");
+    if (tx.isGasless) note(ui, "Gasless — the fee was paid by Telegram.");
+    // Comment bubble; encrypted comments show a locked cover (L7),
+    // never the ciphertext.
+    if (tx.commentEncrypted) {
+        note(ui, "Encrypted comment.");
+    } else if (tx.comment.empty()) {
         note(ui, "No comment.");
     } else {
         noteStr(ui, "Comment: " + tx.comment);
@@ -2146,10 +3170,16 @@ void drawTxDetails(cui_ctx *ui, WalletUiState &state, bool mock) {
     labelRow(ui, "Recipient",
              tx.incoming ? "You" : shortAddress(tx.address));
     labelRow(ui, "Address", shortAddress(tx.address));
-    labelRow(ui, "Date", tx.date);
+    if (!tx.peerDomain.empty()) labelRow(ui, "Domain", tx.peerDomain);
+    if (tx.peerUserId != 0)
+        labelRow(ui, "Peer user", std::to_string(tx.peerUserId));
+    if (!tx.nftAddress.empty())
+        labelRow(ui, "NFT address", shortAddress(tx.nftAddress));
+    labelRow(ui, "Date", tx.date.empty() ? "unknown" : tx.date);
     labelRow(ui, "Fee",
              tx.feeNano > 0 ? wallet::formatTon(tx.feeNano) : "unknown");
     labelRow(ui, "Status", tx.status);
+    if (!tx.txHash.empty()) labelRow(ui, "Tx hash", tx.txHash);
     if (tx.status == "Failed" || tx.status == "failed")
         labelRow(ui, "Reason", "Failure reason is not carried by the "
                                 "history records in this build.");
@@ -2189,11 +3219,35 @@ void drawCollectiblePreview(cui_ctx *ui, WalletUiState &state, bool mock) {
     cui_heading(ui, c.name.c_str(), 2);
     labelRow(ui, "Kind", c.kind);
     labelRow(ui, "Address", shortAddress(c.address));
-    note(ui, "Media preview is not rendered in this build — the "
-             "collectible media resolver is part of the data-layer "
-             "track.");
-    if (c.onSale)
+    if (!c.description.empty()) noteStr(ui, c.description);
+    if (!c.collectionAddress.empty())
+        labelRow(ui, "Collection", shortAddress(c.collectionAddress));
+    if (!c.index.empty()) labelRow(ui, "Index", c.index);
+    if (!c.ownerAddress.empty())
+        labelRow(ui, "Owner", shortAddress(c.ownerAddress));
+    if (!c.attributes.empty()) labelRow(ui, "Attributes", c.attributes);
+    // Image metadata is mapped (photoSize file id/dimensions); the
+    // download + render path is not wired in this build, so no
+    // picture is faked.
+    if (c.imageFileId != 0) {
+        std::string image = "Image file " +
+                            std::to_string(c.imageFileId);
+        if (c.imageWidth > 0 && c.imageHeight > 0)
+            image += " (" + std::to_string(c.imageWidth) + "x" +
+                     std::to_string(c.imageHeight) + ")";
+        image += c.imageLocalPath.empty()
+                     ? " — not downloaded in this build."
+                     : " — downloaded.";
+        noteStr(ui, image);
+    } else {
+        note(ui, "No image for this collectible.");
+    }
+    if (c.onSale) {
         note(ui, "This collectible is listed for sale on-chain.");
+        if (c.salePriceNano > 0)
+            labelRow(ui, "Sale price",
+                     wallet::formatTon(c.salePriceNano));
+    }
     if (actionRow(ui, "Send", true))
         state.screen = WalletScreen::CollectibleTransfer;
     if (cui_checkbox_ex(ui, "Show in Gifts", &state.showInGifts, nullptr))
@@ -2279,6 +3333,7 @@ void drawCollectibleTransfer(cui_ctx *ui, WalletUiState &state, bool mock) {
     labelRow(ui, "Collectible", c.name);
     labelRow(ui, "Attached TON",
              tonDecimal(kCollectibleTransferAttachedNano) + " TON");
+    labelRow(ui, "Balance", tonDecimal(state.data.balanceNano) + " TON");
     cui_input_opts io{};
     io.label = "Recipient address";
     io.placeholder = "EQ…";
@@ -2290,15 +3345,51 @@ void drawCollectibleTransfer(cui_ctx *ui, WalletUiState &state, bool mock) {
         !wallet::isValidTonAddress(state.collectibleRecipient))
         err = "That address does not look like a valid TON address.";
     if (!err.empty()) noteStr(ui, err);
-    (void)mock;
-    if (actionRow(ui, "Transfer collectible", true, !err.empty() ||
-                       !state.collectibleRecipient[0])) {
+    bool shortfall =
+        state.data.balanceNano < kCollectibleTransferAttachedNano;
+    if (shortfall)
+        note(ui, "Shortfall: transferring needs 0.05 TON attached, "
+                 "which exceeds the balance.");
+    // Same confirm/journal pattern as a send and the gift move:
+    // the NFT transfer is built with a freshly fetched seqno,
+    // signed by the session signer, submitted, and journalled as
+    // pending until the result confirms.
+    if (!mock && !state.walletSeqnoKnown &&
+        !state.walletSeqnoFetching && state.seqnoError.empty())
+        (void)requestWalletSeqno(state);
+    if (!mock && !state.walletSeqnoKnown) {
+        if (state.walletSeqnoFetching) {
+            note(ui, "Fetching wallet sequence number…");
+        } else if (!state.seqnoError.empty()) {
+            noteStr(ui, "Sequence number: " + state.seqnoError);
+            if (actionRow(ui, "Retry sequence-number fetch", false))
+                (void)requestWalletSeqno(state);
+        }
+    }
+    bool pending =
+        state.collectibleTransferState == GiftMoveState::Pending;
+    if (pending)
+        note(ui, "Transfer submitted — outcome unknown, shown as "
+                 "pending.");
+    bool disabled = !err.empty() || !state.collectibleRecipient[0] ||
+                    shortfall || pending ||
+                    (!mock && !state.walletSeqnoKnown);
+    if (actionRow(ui, "Transfer collectible", true, disabled)) {
+#if defined(TELIM_WALLET_REAL_SEND)
+        std::string loadError;
+        std::optional<wallet::WalletSigner> signerOpt =
+            loadStateSigner(state, loadError);
+        if (!signerOpt) {
+            state.collectibleTransferState = GiftMoveState::Refused;
+            state.collectibleTransferError = loadError;
+            state.toast = loadError;
+        } else {
+            submitCollectibleTransfer(state, *signerOpt);
+        }
+#else
         wallet::StubSigner signer;
-        std::string payload, out, message;
-        SignOutcome o = mapSignResult(signer.sign(payload, out), message);
-        (void)o;
-        state.collectibleTransferError = message;
-        state.toast = message;
+        submitCollectibleTransfer(state, signer);
+#endif
     }
     if (!state.collectibleTransferError.empty())
         noteStr(ui, state.collectibleTransferError);
@@ -2513,7 +3604,7 @@ void drawPhraseReveal(cui_ctx *ui, WalletUiState &state, bool mock) {
         for (int c = 0; c < 4; c++) {
             int i = r * 4 + c;
             std::string cell = std::to_string(i + 1) + ". " +
-                               state.phraseWords[i];
+                               displayPhraseWord(state, i, mock);
             cui_text_ex(ui, cell.c_str(), nullptr);
         }
         cui_box_end(ui);
@@ -2522,7 +3613,7 @@ void drawPhraseReveal(cui_ctx *ui, WalletUiState &state, bool mock) {
         std::string all;
         for (int i = 0; i < 24; i++) {
             if (i) all += ' ';
-            all += state.phraseWords[i];
+            all += displayPhraseWord(state, i, mock);
         }
         cui_set_clipboard_text(ui, all.c_str());
         state.toast = "Demo phrase copied.";
@@ -2605,7 +3696,8 @@ void drawBackupPhrase(cui_ctx *ui, WalletUiState &state, bool mock) {
         for (int c = 0; c < 4; c++) {
             int i = r * 4 + c;
             cui_text_ex(ui, (std::to_string(i + 1) + ". " +
-                             std::string(state.phraseWords[i])).c_str(),
+                             displayPhraseWord(state, i, mock))
+                                .c_str(),
                         nullptr);
         }
         cui_box_end(ui);
@@ -2645,7 +3737,8 @@ void drawBackupQuiz(cui_ctx *ui, WalletUiState &state, bool mock) {
         bool ok = true;
         for (int q = 0; q < 3; q++) {
             if (foldAscii(state.quizAnswers[q]) !=
-                foldAscii(state.phraseWords[state.quizIndices[q]])) {
+                foldAscii(displayPhraseWord(
+                    state, state.quizIndices[q], mock))) {
                 ok = false;
                 break;
             }
@@ -2700,22 +3793,40 @@ void drawImport(cui_ctx *ui, WalletUiState &state, bool mock) {
     note(ui, "Paste your 24-word recovery phrase. Spelling is checked "
              "against the TON recovery wordlist. The phrase is kept "
              "in this session's memory only — it is never written to "
-             "disk — and enables signing until the wallet closes.");
+             "disk — and enables signing until the wallet closes. "
+             "If the phrase is password-protected, enter its phrase "
+             "password below (also session memory only, never "
+             "saved or logged).");
     cui_input_opts io{};
     io.label = "Recovery phrase (24 words)";
     io.placeholder = "word word word …";
     (void)cui_textarea_ex(ui, "wallet-import-phrase", state.importBuf,
                           sizeof state.importBuf, &io);
+    cui_input_opts pwIo{};
+    pwIo.label = "Phrase password (optional)";
+    pwIo.placeholder = "Only for password-protected phrases";
+    pwIo.password = true;
+    (void)cui_input_ex(ui, "wallet-import-password",
+                       state.importPasswordBuf,
+                       sizeof state.importPasswordBuf, &pwIo);
     std::vector<std::string> words = splitPhraseWords(state.importBuf);
     std::string err = validateImportWords(words);
     state.importWellFormed = err.empty() && !words.empty();
     if (!words.empty() && !err.empty()) noteStr(ui, err);
     if (actionRow(ui, "Import wallet", true, !state.importWellFormed)) {
-        // The signing engine is in the tree now: a well-formed
-        // phrase loads signing keys for this session. A passworded
-        // phrase cannot be loaded yet (see loadStateSigner).
+        // A validated phrase (with its password, when it has one)
+        // loads signing keys for this session. applyImportWords
+        // wipes the password input buffer on every attempt.
         std::string importError;
-        if (applyImportWords(state, words, importError)) {
+        std::string password = state.importPasswordBuf;
+        bool imported = applyImportWords(state, words, password,
+                                         importError);
+        if (!password.empty()) {
+            volatile char *pw = password.data();
+            for (size_t i = 0; i < password.size(); i++) pw[i] = '\0';
+            password.clear();
+        }
+        if (imported) {
             state.importError.clear();
             state.toast = "Wallet imported — signing is enabled for "
                           "this session.";
@@ -2733,6 +3844,182 @@ void drawImport(cui_ctx *ui, WalletUiState &state, bool mock) {
     cui_dialog_end(ui);
 }
 
+void drawCreateWallet(cui_ctx *ui, WalletUiState &state, bool mock) {
+    bool open = true;
+    if (!beginDialog(ui, "Create wallet", kWalletPanelWidth, open))
+        return;
+    if (!open) {
+        closeScreen(state);
+        cui_dialog_end(ui);
+        return;
+    }
+    showToast(ui, state);
+    if (mock || state.createMock)
+        note(ui, "Mock creation — simulated only. No real wallet "
+                 "is created and no real funds are involved.");
+    switch (state.createState) {
+        case WalletCreateState::Idle:
+            note(ui, "Create a TON wallet for this account. You will "
+                     "be shown a 24-word recovery phrase to write "
+                     "down and confirm.");
+            if (actionRow(ui, "Create wallet", true))
+                (void)startWalletCreation(state, mock);
+            break;
+        case WalletCreateState::Creating:
+            cui_spinner_ex(ui, 32, nullptr);
+            if (state.createMock) {
+                note(ui, "Simulating wallet creation (mock)…");
+                if (actionRow(ui, "Complete mock creation", true))
+                    completeMockWalletCreation(state);
+            } else {
+                note(ui, state.data.presence ==
+                                 wallet::Presence::Provisioning
+                             ? "Provisioning… your wallet is being "
+                               "created by Telegram."
+                             : "Creating your wallet… waiting for "
+                               "Telegram.");
+                if (!state.createdAddress.empty())
+                    labelRow(ui, "Address",
+                             shortAddress(state.createdAddress));
+                if (state.data.presence ==
+                        wallet::Presence::Ready &&
+                    state.phraseExtra == 0) {
+                    if (!state.canExportPhrase)
+                        note(ui, "The wallet is ready, but phrase "
+                                 "export is not reported as "
+                                 "available yet.");
+                    if (actionRow(ui, "Fetch recovery phrase", true))
+                        (void)requestCreatedPhrase(state, "");
+                }
+            }
+            break;
+        case WalletCreateState::FetchingPhrase:
+            if (state.createNeedsCloudPassword) {
+                noteStr(ui, state.createError);
+                cui_input_opts io{};
+                io.label = "Telegram cloud password";
+                io.password = true;
+                io.autofocus = true;
+                (void)cui_input_ex(ui, "wallet-create-cloud-password",
+                                   state.createCloudPasswordBuf,
+                                   sizeof state.createCloudPasswordBuf,
+                                   &io);
+                if (actionRow(ui, "Fetch recovery phrase", true,
+                              !state.createCloudPasswordBuf[0])) {
+                    std::string password =
+                        state.createCloudPasswordBuf;
+                    wipeBuffer(state.createCloudPasswordBuf);
+                    (void)requestCreatedPhrase(state, password);
+                    volatile char *pw = password.data();
+                    for (size_t i = 0; i < password.size(); i++)
+                        pw[i] = '\0';
+                    password.clear();
+                }
+            } else {
+                cui_spinner_ex(ui, 32, nullptr);
+                note(ui, "Fetching your recovery phrase…");
+            }
+            break;
+        case WalletCreateState::PhraseReady:
+        case WalletCreateState::Confirming: {
+            cui_heading(ui, "Your recovery phrase", 3);
+            note(ui, state.createMock
+                         ? "MOCK phrase — public demo words only. "
+                           "Never use these for a real wallet."
+                         : "Write these 24 words down in order and "
+                           "keep them secret. Anyone with these "
+                           "words can steal your wallet; Telegram "
+                           "support will never ask for them. The "
+                           "phrase is shown once and kept only in "
+                           "this session's memory.");
+            for (int r = 0; r < 6; r++) {
+                cui_box row{};
+                row.dir = CUI_ROW;
+                row.width = CUI_FILL;
+                row.gap = 8;
+                cui_row_begin(ui, &row);
+                for (int c = 0; c < 4; c++) {
+                    int i = r * 4 + c;
+                    std::string cell =
+                        std::to_string(i + 1) + ". " +
+                        state.createPhraseWords[i];
+                    cui_text_ex(ui, cell.c_str(), nullptr);
+                }
+                cui_box_end(ui);
+            }
+            if (!state.createdAddress.empty())
+                labelRow(ui, "Address",
+                         shortAddress(state.createdAddress));
+            if (actionRow(ui, "I wrote it down — confirm words", true)) {
+                std::random_device rd;
+                beginCreateConfirm(state, rd());
+            }
+            break;
+        }
+        case WalletCreateState::Done:
+            cui_heading(ui, "Wallet created", 3);
+            note(ui, state.createMock
+                         ? "Mock creation complete (simulation)."
+                         : "Your recovery phrase is confirmed. "
+                           "Signing is enabled for this session.");
+            if (!state.createdAddress.empty())
+                labelRow(ui, "Address",
+                         shortAddress(state.createdAddress));
+            if (actionRow(ui, "Open wallet", true))
+                state.screen = WalletScreen::Panel;
+            break;
+        case WalletCreateState::Failed:
+            noteStr(ui, state.createError.empty()
+                            ? "Wallet creation failed."
+                            : state.createError);
+            if (actionRow(ui, "Try again", true))
+                (void)startWalletCreation(state, mock);
+            break;
+    }
+    cui_dialog_footer_begin(ui);
+    if (smallButton(ui, "Back to wallet"))
+        state.screen = WalletScreen::Panel;
+    cui_dialog_footer_end(ui);
+    cui_dialog_end(ui);
+}
+
+void drawCreateConfirm(cui_ctx *ui, WalletUiState &state, bool mock) {
+    bool open = true;
+    if (!beginDialog(ui, "Confirm recovery phrase", kWalletPanelWidth,
+                     open))
+        return;
+    if (!open) {
+        state.screen = WalletScreen::CreateWallet;
+        cui_dialog_end(ui);
+        return;
+    }
+    showToast(ui, state);
+    if (mock || state.createMock)
+        note(ui, "Mock confirmation — demo words only.");
+    note(ui, "Type the requested words from your written copy to "
+             "prove you saved the phrase.");
+    for (int q = 0; q < 3; q++) {
+        char label[64];
+        std::snprintf(label, sizeof label, "Word #%d",
+                      state.createConfirmIndices[q] + 1);
+        cui_input_opts io{};
+        io.label = label;
+        (void)cui_input_ex(ui, label, state.createConfirmAnswers[q],
+                           sizeof state.createConfirmAnswers[q], &io);
+    }
+    if (!state.createConfirmError.empty())
+        noteStr(ui, state.createConfirmError);
+    if (actionRow(ui, "Confirm phrase", true))
+        (void)finishCreateConfirm(state);
+    if (smallButton(ui, "Back to phrase"))
+        state.screen = WalletScreen::CreateWallet;
+    cui_dialog_footer_begin(ui);
+    if (smallButton(ui, "Cancel"))
+        state.screen = WalletScreen::Panel;
+    cui_dialog_footer_end(ui);
+    cui_dialog_end(ui);
+}
+
 void drawReplace(cui_ctx *ui, WalletUiState &state, bool mock) {
     bool open = true;
     if (!beginDialog(ui, "Replace wallet", kWalletPanelWidth, open)) return;
@@ -2745,8 +4032,8 @@ void drawReplace(cui_ctx *ui, WalletUiState &state, bool mock) {
     note(ui, "Replacing the wallet needs key authorisation and "
              "re-installs custody. Choose how to proceed:");
     if (actionRow(ui, "Create new wallet", true)) {
-        state.toast = "Creating a wallet is not built yet in this "
-                      "version.";
+        (void)startWalletCreation(state, mock);
+        state.screen = WalletScreen::CreateWallet;
     }
     if (actionRow(ui, "Import existing wallet", false))
         state.screen = WalletScreen::Import;
@@ -3389,6 +4676,12 @@ bool drawWalletDialogs(cui_ctx *ui, WalletUiState &state, bool mock) {
             drawBackupDisable(ui, state, mock);
             break;
         case WalletScreen::Import: drawImport(ui, state, mock); break;
+        case WalletScreen::CreateWallet:
+            drawCreateWallet(ui, state, mock);
+            break;
+        case WalletScreen::CreateConfirm:
+            drawCreateConfirm(ui, state, mock);
+            break;
         case WalletScreen::Replace: drawReplace(ui, state, mock); break;
         case WalletScreen::Conflict: drawConflict(ui, state, mock); break;
         case WalletScreen::Unlock: drawUnlock(ui, state, mock); break;
