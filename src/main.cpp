@@ -81,6 +81,7 @@
 #include "ui/live_stream.h"
 #include "ui/live_stream_feeder.h"
 #include "ui/media_viewer.h"
+#include "ui/chat_actions.h"
 #include "ui/menu.h"
 #include "ui/news.h"
 #include "ui/passport.h"
@@ -168,6 +169,13 @@ void addMockChat(int64_t id, const char *title, const char *kind,
     // "Report photo" entry is reachable offline (labelled MOCK in-box).
     c.canBeReported = std::string(kind) != "Saved";
     c.hasPhoto = c.canBeReported;
+    // Chat-list batch 1: TDLib's deletion capabilities, as a real
+    // account would report them. Private chats can be deleted for both
+    // sides; groups/channels default to "member, not owner" (seedMockData
+    // makes one group the user's own).
+    const std::string k = kind;
+    c.canBeDeletedOnlyForSelf = k == "Chat" || k == "Bot" || k == "Saved";
+    c.canBeDeletedForAllUsers = k == "Chat";
     g_session.addChat(c);
     for (auto &m : msgs) g_session.addMessage(id, m);
 }
@@ -815,6 +823,26 @@ void seedMockData() {
         bizLinks.set("@type", telim::Json::makeStr("businessChatLinks"));
         bizLinks.set("links", telim::Json::makeArr());
         li.businessChatLinks = bizLinks;
+    }
+    // Chat-list batch 1 mock states, so every row variant is on screen:
+    // Family Group is a basic group (history can be cleared for self),
+    // Design Team is the user's own group (Delete group for everyone),
+    // Telegram News is muted for good (grey badge + mute mark), Carol is
+    // marked as unread (dot), Dave is muted for 8 hours.
+    if (telim::data::Chat *c = g_session.chat(-3))
+        c->canBeDeletedOnlyForSelf = true;
+    if (telim::data::Chat *c = g_session.chat(-6)) {
+        c->canBeDeletedOnlyForSelf = true;
+        c->canBeDeletedForAllUsers = true;
+    }
+    if (telim::data::Chat *c = g_session.chat(-4)) {
+        c->mute = telim::data::Chat::Mute::Muted;
+        c->muteUntil = 0;
+    }
+    if (telim::data::Chat *c = g_session.chat(-8)) c->markedUnread = true;
+    if (telim::data::Chat *c = g_session.chat(-10)) {
+        c->mute = telim::data::Chat::Mute::Muted;
+        c->muteUntil = (int64_t)std::time(nullptr) + 8 * 3600;
     }
     // One mock folder ("Work") so the Folders screen has a row.
     {
@@ -2084,71 +2112,132 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
 void openReportPhotoBox(int64_t chatId);  // defined below (boxes tail-A)
 void openUnpinAllBox(int64_t chatId);
 
+// Chat-list batch 1: the open destructive-action confirmation (clear
+// history / delete chat / leave / delete for everyone), drawn by
+// drawOverlayBoxes. Opened only through chat_actions::openConfirm, which
+// re-checks the chat's rights.
+telim::chat_actions::ConfirmState g_chatConfirm;
+int64_t g_debugOpenRowMenuChat = 0;  // TELIM_DEBUG_CHATLIST=menu (mock)
+
+// Keep the selection on a chat that is still listed: after a chat leaves
+// every list (deleted, left), select the first visible chat instead.
+void resyncSelectionAfterListChange() {
+    const telim::data::Chat *sel = g_session.chat(g_selectedChatId);
+    if (sel && !sel->removedFromLists) {
+        int idx = findChatIndex(g_selectedChatId);
+        if (idx >= 0) g_selected = idx;
+        return;
+    }
+    std::vector<const telim::data::Chat *> vis =
+        telim::dialogs::visibleChats(g_session, g_dialogsState);
+    if (vis.empty()) return;
+    int idx = findChatIndex(vis.front()->id);
+    if (idx >= 0) selectChat(idx);
+}
+
+// Execute a chat_actions plan. Live: one ApiWrap request per step; the
+// Session follows TDLib's update echoes (updateChatPosition,
+// updateChatIsMarkedAsUnread, updateChatReadInbox,
+// updateChatNotificationSettings). Read state and mute are also applied
+// locally right away so the row reacts on this frame, as before. Mock:
+// the whole plan is applied to the Session (there is no server).
+void executeChatPlan(const telim::chat_actions::Plan &plan) {
+    using telim::chat_actions::StepKind;
+    const int64_t now = (int64_t)std::time(nullptr);
+    if (g_mock) {
+        telim::chat_actions::applyPlan(g_session, plan, now);
+        resyncSelectionAfterListChange();
+        return;
+    }
+    telim::chat_actions::Plan local;
+    for (const telim::chat_actions::Step &st : plan) {
+        switch (st.kind) {
+            case StepKind::AddToArchive: g_api.setChatArchived(st.chatId, true); break;
+            case StepKind::AddToMain: g_api.setChatArchived(st.chatId, false); break;
+            case StepKind::SetMarkedUnread:
+                g_api.toggleChatIsMarkedAsUnread(st.chatId, st.flag);
+                local.push_back(st);
+                break;
+            case StepKind::ViewMessages:
+                g_api.viewMessages(st.chatId, {st.value}, true);
+                local.push_back(st);
+                break;
+            case StepKind::ReadAllMentions:
+                g_api.readAllChatMentions(st.chatId);
+                local.push_back(st);
+                break;
+            case StepKind::ReadAllReactions:
+                g_api.readAllChatReactions(st.chatId);
+                local.push_back(st);
+                break;
+            case StepKind::ReadAllPollVotes:
+                g_api.readAllChatPollVotes(st.chatId);
+                local.push_back(st);
+                break;
+            case StepKind::DeleteHistory:
+                g_api.deleteChatHistory(st.chatId, st.flag, st.flag2);
+                break;
+            case StepKind::DeleteChat: g_api.deleteChat(st.chatId); break;
+            case StepKind::LeaveChat: g_api.leaveChat(st.chatId); break;
+            case StepKind::TogglePinned:
+                g_api.toggleChatIsPinned(st.chatId, st.flag, st.flag2);
+                break;
+            case StepKind::SetPinnedChats:
+                g_api.setPinnedChats(st.ids, st.flag2);
+                break;
+            case StepKind::SetMute:
+                g_api.setChatMute(st.chatId, st.value);
+                local.push_back(st);
+                break;
+        }
+    }
+    telim::chat_actions::applyPlan(g_session, local, now);
+}
+
 // Execute one chat context-menu action (menu::MenuAction), returned by
-// the dialogs module. Archive can never arrive (the item is disabled)
-// but is handled defensively.
+// the dialogs module: destructive rows open the Fluid confirmation, the
+// mute row opens the duration picker, everything else runs its plan.
 void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
     using telim::menu::MenuAction;
     telim::data::Chat *chat = g_session.chat(chatId);
     if (!chat) return;
     auto act = static_cast<MenuAction>(action);
+    telim::chat_actions::ConfirmKind ck =
+        telim::chat_actions::confirmKindFor(act);
+    if (ck != telim::chat_actions::ConfirmKind::None) {
+        g_chatConfirm = telim::chat_actions::openConfirm(*chat, ck);
+        if (!g_chatConfirm.open)
+            cui_toast_ex(ui, "This action is not available for this chat",
+                         nullptr);
+        return;
+    }
     switch (act) {
         case MenuAction::kMute:
         case MenuAction::kMuteForever:
         case MenuAction::kMute1Hour:
         case MenuAction::kMute8Hours:
         case MenuAction::kMute2Days: {
+            // Preset rows (kept for callers that still emit them).
             int64_t seconds = telim::menu::muteActionSeconds(act);
-            if (g_mock) {
-                cui_toast_ex(ui, "Muting needs a live connection", nullptr);
-                return;
-            }
-            g_api.setChatMute(chatId, seconds);
-            chat->mute = telim::data::Chat::Mute::Muted;
-            cui_toast_ex(ui, "Chat muted", nullptr);
-            break;
+            executeChatPlan(telim::chat_actions::planMute(chatId, seconds));
+            std::string label =
+                "Chat muted for " +
+                telim::completion::muteDurationLabel(seconds);
+            cui_toast_ex(ui, label.c_str(), nullptr);
+            return;
         }
         case MenuAction::kMuteCustom:
-            // "Mute for…" — the duration picker (presets + custom).
-            // The choice is executed in drawOverlayBoxes.
+            // "Mute…" — the duration picker (1h / 8h / 2d / 1w /
+            // forever / custom). The choice is executed in
+            // drawOverlayBoxes.
             g_mutePicker = telim::completion::MutePickerState{};
             g_mutePicker.open = true;
             g_mutePicker.chatId = chatId;
-            break;
-        case MenuAction::kUnmute:
-        case MenuAction::kUnmuteAction:
-            if (!g_mock) g_api.setChatMute(chatId, 0);
-            chat->mute = telim::data::Chat::Mute::Unmuted;
-            cui_toast_ex(ui, "Chat unmuted", nullptr);
-            break;
-        case MenuAction::kMarkRead:
-            if (!g_mock && !chat->messages.empty())
-                g_api.viewMessages(chatId, {chat->messages.back().id}, true);
-            chat->unread = 0;
-            chat->unreadMentions = 0;
-            chat->unreadReactions = 0;
-            chat->unreadPollVotes = 0;
-            break;
-        case MenuAction::kPin:
-            if (!g_mock) g_api.toggleChatIsPinned(chatId, true);
-            chat->pinned = true;
-            break;
-        case MenuAction::kUnpin:
-            if (!g_mock) g_api.toggleChatIsPinned(chatId, false);
-            chat->pinned = false;
-            break;
-        case MenuAction::kArchive: {
-            const char *reason = telim::menu::disabledReason(
-                telim::menu::chatContextMenu(*chat), MenuAction::kArchive);
-            cui_toast_ex(ui,
-                         reason ? reason : "Archiving is not available",
-                         nullptr);
-            break;
-        }
+            return;
         case MenuAction::kReportPhoto:  // boxes tail-A
             openReportPhotoBox(chatId);
-            break;
-        case MenuAction::kCloseSecretChat: {
+            return;
+        case MenuAction::kCloseSecretChat:
             // Secret chat close: confirm first (the chat and its
             // messages are gone on this device). The confirm box is
             // drawn by drawOverlayBoxes; the close itself happens
@@ -2157,11 +2246,16 @@ void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
                 g_closeSecretChatId = chatId;
                 g_closeSecretConfirmOpen = true;
             }
-            break;
-        }
+            return;
         default:
             break;
     }
+    telim::chat_actions::Plan plan =
+        telim::chat_actions::planMenuAction(g_session, chatId, act);
+    if (plan.empty()) return;
+    std::string toast = telim::chat_actions::toastFor(act, *chat);
+    executeChatPlan(plan);
+    if (!toast.empty()) cui_toast_ex(ui, toast.c_str(), nullptr);
 }
 
 // Completion tranche helpers: open the share box (forward), the
@@ -2601,21 +2695,52 @@ void drawOverlayBoxes(cui_ctx *ui) {
                                               g_historyState);
         }
     }
-    // Mute picker: apply the picked duration via setChatMute.
+    // Mute picker: apply the picked duration (setChatNotificationSettings
+    // live, the Session in mock mode — chat_actions::planMute).
     if (g_mutePicker.open) {
         int64_t seconds =
             telim::completion::drawMutePicker(ui, g_mutePicker);
         if (seconds >= -1) {
             int64_t chatId = g_mutePicker.chatId;
-            if (!g_mock) g_api.setChatMute(chatId, seconds);
-            if (telim::data::Chat *chat = g_session.chat(chatId))
-                chat->mute = seconds == 0
-                                 ? telim::data::Chat::Mute::Unmuted
-                                 : telim::data::Chat::Mute::Muted;
-            std::string label = "Chat muted for " +
-                                telim::completion::muteDurationLabel(seconds);
+            executeChatPlan(telim::chat_actions::planMute(chatId, seconds));
+            std::string label =
+                seconds == 0 ? std::string("Chat unmuted")
+                             : "Chat muted for " +
+                                   telim::completion::muteDurationLabel(seconds);
             cui_toast_ex(ui, label.c_str(), nullptr);
         }
+    }
+    // Chat-list batch 1: destructive chat action confirmation.
+    if (g_chatConfirm.open) {
+        const telim::data::Chat *chat = g_session.chat(g_chatConfirm.chatId);
+        int res = telim::chat_actions::drawConfirm(ui, g_chatConfirm, chat);
+        if (res == 1 && chat) {
+            telim::chat_actions::Plan plan =
+                telim::chat_actions::planConfirmed(*chat, g_chatConfirm);
+            using telim::chat_actions::ConfirmKind;
+            using telim::menu::MenuAction;
+            MenuAction act = MenuAction::kNone;
+            switch (g_chatConfirm.kind) {
+                case ConfirmKind::ClearHistory: act = MenuAction::kClearHistory; break;
+                case ConfirmKind::DeleteChat: act = MenuAction::kDeleteChat; break;
+                case ConfirmKind::Leave: act = MenuAction::kLeaveChat; break;
+                case ConfirmKind::DeleteForEveryone:
+                    act = MenuAction::kDeleteForEveryone;
+                    break;
+                case ConfirmKind::None: break;
+            }
+            std::string toast = telim::chat_actions::toastFor(act, *chat);
+            g_chatConfirm = telim::chat_actions::ConfirmState{};
+            executeChatPlan(plan);
+            if (!toast.empty()) cui_toast_ex(ui, toast.c_str(), nullptr);
+        }
+    }
+    // A tracked chat-list request failed on the server: say so (the
+    // Session was not changed for the list moves, so nothing to undo).
+    if (!g_mock && !g_api.lastChatActionError.empty()) {
+        std::string msg = "Telegram refused: " + g_api.lastChatActionError;
+        cui_toast_ex(ui, msg.c_str(), nullptr);
+        g_api.lastChatActionError.clear();
     }
     // Send-files box (attach button in the composer).
     if (g_sendFiles.open) {
@@ -3287,20 +3412,15 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
             cui_menu_end(ui);
         }
     }
-    cui_button_opts tbo{};
-    tbo.tooltip = g_fluid.dark ? "Switch to light theme" : "Switch to dark theme";
-    if (telim::fluid_assets::icon_button(
-            ui, g_fluid.dark ? "sun" : "moon",
-            g_fluid.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
-            telim::fluid_assets::dark_theme(ui), &tbo)) {
+    // Theme / Settings with their labels (fluid-light.png rail bottom).
+    if (fluid::fluid_rail_button(ui, g_fluid.dark ? "sun" : "moon",
+                                 g_fluid.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
+                                 "Theme", shell.railW)) {
         g_fluid.dark = !g_fluid.dark;
         g_fluid.save();
     }
-    cui_button_opts sbo{};
-    sbo.tooltip = "Settings";
-    if (telim::fluid_assets::icon_button(ui, "settings", CUI_ICON_SETTINGS,
-                                         telim::fluid_assets::dark_theme(ui),
-                                         &sbo))
+    if (fluid::fluid_rail_button(ui, "settings", CUI_ICON_SETTINGS, "Settings",
+                                 shell.railW))
         g_fluid.settingsOpen = true;
     cui_box_end(ui);  // bottom
     cui_box_end(ui);  // rail
@@ -3326,14 +3446,17 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     const char *heading = g_fluid.filter == fluid::ChatFilter::All
                               ? "Chats"
                               : fluid::fluid_filter_name(g_fluid.filter);
-    text(ui, heading, CUI_FONT_MEDIUM, 18, CUI_COLOR_FOREGROUND, true, CUI_FILL);
+    // Fluid heading 20-23 (DESIGN_SYSTEM.md type scale).
+    text(ui, heading, CUI_FONT_MEDIUM, 22, CUI_COLOR_FOREGROUND, true, CUI_FILL);
     cui_spacer(ui);
     cui_button_opts nbo{};
     nbo.variant = CUI_BUTTON_PRIMARY;
     nbo.tooltip = "New message";
+    // Filled button: fluid_assets::icon_button draws the pencil in the
+    // accent-foreground ink (it used to vanish into the blue square).
     if (telim::fluid_assets::icon_button(ui, "new-chat", CUI_ICON_PENCIL,
                                          telim::fluid_assets::dark_theme(ui),
-                                         &nbo)) {
+                                         &nbo, 20)) {
         g_newChatBoxState = telim::boxes::PeerListBoxState{};
         g_newChatBoxOpen = true;
     }
@@ -3385,8 +3508,13 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
         return;
     }
 
-    // The list itself is the dialogs/ module: search, folder strip,
-    // tabs, archive band, PINNED / RECENT sections, 62px rows.
+    // The list itself is the dialogs/ module: search, scrolling tab row,
+    // archive band, PINNED / RECENT sections, flat 68px rows.
+    if (g_debugOpenRowMenuChat != 0) {
+        std::string id = "dialog-row-pop-" + std::to_string(g_debugOpenRowMenuChat);
+        cui_popover_open(ui, id.c_str());
+        g_debugOpenRowMenuChat = 0;
+    }
     telim::dialogs::DialogsAction action = telim::dialogs::drawDialogs(
         ui, g_session, g_dialogsState, g_selectedChatId,
         g_fluid.compactDensity);
@@ -3419,6 +3547,39 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
                 g_globalSearchActive = true;
             }
         }
+    }
+    // Footer status (Fluid: "● Connected" under the list). Live: the
+    // TDLib connection state; mock: says plainly that nothing is
+    // connected.
+    {
+        const char *label = "Connected";
+        bool ok = true;
+        if (g_mock) {
+            label = "Offline — mock data";
+            ok = false;
+        } else {
+            switch (g_td.connectionState()) {
+                case telim::ConnectionState::Ready: break;
+                case telim::ConnectionState::WaitingForNetwork:
+                    label = "Waiting for network…";
+                    ok = false;
+                    break;
+                case telim::ConnectionState::ConnectingToProxy:
+                    label = "Connecting to proxy…";
+                    ok = false;
+                    break;
+                case telim::ConnectionState::Updating:
+                    label = "Updating…";
+                    ok = false;
+                    break;
+                default:
+                    label = "Connecting…";
+                    ok = false;
+                    break;
+            }
+        }
+        cui_separator(ui);
+        fluid::fluid_status_footer(ui, label, ok, g_mock ? "Mock mode" : "");
     }
     cui_box_end(ui);  // col
 }
@@ -5120,6 +5281,21 @@ void frame(cui_ctx *ui, void *) {
         }
     }
 
+    // Chat-list batch 1: a timed mute that ran out unmutes (TDLib sends
+    // updateChatNotificationSettings for this live; mock has no server),
+    // and a selected chat that left every list (deleted / left — live
+    // via updateChatPosition order 0) hands the selection on.
+    if (g_mock) {
+        static int64_t lastMuteCheck = 0;
+        int64_t nowS = (int64_t)std::time(nullptr);
+        if (nowS != lastMuteCheck) {
+            lastMuteCheck = nowS;
+            telim::chat_actions::expireMutes(g_session, nowS);
+        }
+    }
+    if (const telim::data::Chat *sel = g_session.chat(g_selectedChatId))
+        if (sel->removedFromLists) resyncSelectionAfterListChange();
+
     cui_vec2 vp = cui_viewport_size(ui);
     // Persist the window geometry when the viewport changes (resizes and
     // moves); there is no close hook in CUI 1.5.0 to save it on exit.
@@ -5933,6 +6109,47 @@ int main(int argc, char **argv) {
         std::string w = wp;
         if (w == "flow" || w == "orbit" || w == "doodle" || w == "mesh")
             g_fluid.wallpaper = w;
+    }
+    // Chat-list batch 1 dev override (mock mode only, for screenshots):
+    // TELIM_DEBUG_CHATLIST=
+    //   demo          run a few list actions through the real plan path
+    //                 (archive Bob, pin Dave and move him to the top,
+    //                 mark Alice unread, mute BotFather for 1 hour);
+    //   menu          open Family Group's row menu;
+    //   delete        open the delete-chat confirmation for Alice
+    //                 (with "Also delete for Alice");
+    //   leave         open the leave confirmation for Family Group;
+    //   deletegroup   open "Delete group" for Design Team (owner).
+    if (g_mock) {
+        if (const char *dl = std::getenv("TELIM_DEBUG_CHATLIST")) {
+            std::string v = dl;
+            using telim::menu::MenuAction;
+            namespace ca = telim::chat_actions;
+            auto run = [](int64_t id, MenuAction a) {
+                ca::applyPlan(g_session, ca::planMenuAction(g_session, id, a),
+                              (int64_t)std::time(nullptr));
+            };
+            if (v == "demo") {
+                run(-5, MenuAction::kArchive);
+                run(-10, MenuAction::kPin);
+                run(-10, MenuAction::kMovePinnedUp);
+                run(-10, MenuAction::kMovePinnedUp);
+                run(-10, MenuAction::kMovePinnedUp);
+                run(-2, MenuAction::kMarkUnread);
+                ca::applyPlan(g_session, ca::planMute(-7, 3600),
+                              (int64_t)std::time(nullptr));
+            } else if (v == "menu") {
+                g_debugOpenRowMenuChat = -3;
+            } else if (v == "delete" || v == "leave" || v == "deletegroup") {
+                int64_t id = v == "delete" ? -2 : v == "leave" ? -3 : -6;
+                ca::ConfirmKind k = v == "delete" ? ca::ConfirmKind::DeleteChat
+                                    : v == "leave"
+                                        ? ca::ConfirmKind::Leave
+                                        : ca::ConfirmKind::DeleteForEveryone;
+                if (const telim::data::Chat *c = g_session.chat(id))
+                    g_chatConfirm = ca::openConfirm(*c, k);
+            }
+        }
     }
     // Completion tranche dev override (mock mode only):
     // TELIM_DEBUG_COMPLETION=search|react|schedule|mute|sendfiles|
