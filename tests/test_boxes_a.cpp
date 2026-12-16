@@ -23,6 +23,7 @@
 
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
+#include "data/profile.h"
 #include "tdlib_client.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
@@ -521,6 +522,228 @@ void testCalendar() {
     }
 }
 
+// --- report photo (boxes tail-A) -----------------------------------------
+Json chatPhotoJson() {
+    // chatPhoto (td_api.tl:1152) with two photoSize variants; the
+    // largest size's file id is the reportable full-photo id.
+    Json photo = obj("chatPhoto");
+    photo.set("id", Json::makeInt(777));
+    Json sizes = Json::makeArr();
+    for (auto [w, fid] : {std::pair<int64_t, int64_t>{160, 11},
+                          std::pair<int64_t, int64_t>{640, 22}}) {
+        Json sz = obj("photoSize");
+        sz.set("width", Json::makeInt(w));
+        sz.set("height", Json::makeInt(w));
+        Json f = obj("file");
+        f.set("id", Json::makeInt(fid));
+        sz.set("photo", f);
+        sizes.push(sz);
+    }
+    photo.set("sizes", sizes);
+    return photo;
+}
+
+void testReportPhoto() {
+    // Reason list is exactly the scheme's 10 ReportReason variants.
+    const auto &reasons = comp::reportPhotoReasons();
+    CHECK(reasons.size() == 10);
+    CHECK(std::string(reasons[0].tdType) == "reportReasonSpam");
+    CHECK(std::string(reasons[9].tdType) == "reportReasonCustom");
+
+    // Full-info fixtures: largest chatPhoto size wins, all 3 kinds.
+    {
+        Json full = obj("userFullInfo");
+        full.set("photo", chatPhotoJson());
+        CHECK(telim::profile::peerFullFromUserFullInfo(5, full)
+                  .photoFileId == 22);
+        Json sg = obj("supergroupFullInfo");
+        sg.set("photo", chatPhotoJson());
+        CHECK(telim::profile::peerFullFromSupergroupFullInfo(-9, sg)
+                  .photoFileId == 22);
+        Json bg = obj("basicGroupFullInfo");
+        bg.set("photo", chatPhotoJson());
+        CHECK(telim::profile::peerFullFromBasicGroupFullInfo(-8, bg)
+                  .photoFileId == 22);
+        Json none = obj("userFullInfo");
+        CHECK(telim::profile::peerFullFromUserFullInfo(5, none)
+                  .photoFileId == 0);
+    }
+    // Chat fixture: can_be_reported + photo gate the menu entry.
+    {
+        Session s;
+        Json chat = obj("chat");
+        chat.set("id", Json::makeInt(-2));
+        chat.set("title", Json::makeStr("Alice"));
+        chat.set("can_be_reported", Json::makeBool(true));
+        Json photo = obj("chatPhotoInfo");
+        Json big = obj("file");
+        big.set("id", Json::makeInt(22));
+        photo.set("big", big);
+        chat.set("photo", photo);
+        s.upsertChat(chat);
+        const Chat *c = s.chat(-2);
+        CHECK(c != nullptr && c->canBeReported && c->hasPhoto);
+        bool hasReportPhoto = false;
+        for (const auto &it : telim::menu::chatContextMenu(*c).items)
+            if (it.label == "Report photo") hasReportPhoto = true;
+        CHECK(hasReportPhoto);
+        Chat plain;
+        plain.id = -3;
+        bool offered = false;
+        for (const auto &it : telim::menu::chatContextMenu(plain).items)
+            if (it.label == "Report photo") offered = true;
+        CHECK(!offered);  // not reportable / no photo: never offered
+    }
+    // Submit gating: file + reason required; custom needs text.
+    {
+        comp::ReportPhotoState st;
+        st.open = true;
+        st.chatId = -2;
+        CHECK(!comp::reportPhotoCanSubmit(st));  // no file/reason
+        st.fileId = 22;
+        st.reasonIndex = 0;  // spam, text optional
+        CHECK(comp::reportPhotoCanSubmit(st));
+        st.reasonIndex = 9;  // custom, no text yet
+        CHECK(!comp::reportPhotoCanSubmit(st));
+        std::strncpy(st.details, "look at this", sizeof st.details - 1);
+        CHECK(comp::reportPhotoCanSubmit(st));
+        st.pendingExtra = 7;  // in flight: no double submit
+        CHECK(!comp::reportPhotoCanSubmit(st));
+    }
+    // Response routing: ok -> Done, error -> Failed, wrong extra and
+    // unexpected frames never fake success.
+    {
+        comp::ReportPhotoState st;
+        st.pendingExtra = 7;
+        CHECK(!comp::applyReportPhotoResponse(
+            st, withExtra(obj("ok"), 8)));
+        CHECK(st.pendingExtra == 7);
+        CHECK(comp::applyReportPhotoResponse(st, withExtra(obj("ok"), 7)));
+        CHECK(st.step == comp::ReportPhotoStep::Done);
+        st.pendingExtra = 9;
+        Json err = obj("error");
+        err.set("message", Json::makeStr("PHOTO_NOT_FOUND"));
+        CHECK(comp::applyReportPhotoResponse(st, withExtra(err, 9)));
+        CHECK(st.step == comp::ReportPhotoStep::Failed);
+        CHECK(st.error == "PHOTO_NOT_FOUND");
+        st.pendingExtra = 10;
+        CHECK(comp::applyReportPhotoResponse(
+            st, withExtra(obj("message"), 10)));
+        CHECK(st.step == comp::ReportPhotoStep::Failed);
+    }
+}
+
+// --- unpin all (boxes tail-A) --------------------------------------------
+void testUnpinAll() {
+    Session s;
+    Chat c;
+    c.id = -2;
+    c.title = "Alice";
+    c.kind = "Chat";
+    c.historyLoaded = true;
+    s.addChat(c);
+    s.addMessage(-2, msgWithId(1, "a", false));
+    s.addMessage(-2, msgWithId(2, "b", true));
+    s.addMessage(-2, msgWithId(3, "c", false));
+    CHECK(s.applyMessageIsPinned(-2, 1, true));
+    CHECK(s.applyMessageIsPinned(-2, 3, true));
+    // Pinned message menu offers both unpin rows.
+    {
+        const Chat *cc = s.chat(-2);
+        bool unpin = false, unpinAll = false;
+        for (const auto &it :
+             telim::menu::messageContextMenu(cc->messages[0], false)
+                 .items) {
+            if (it.label == "Unpin message") unpin = true;
+            if (it.label == "Unpin all messages") unpinAll = true;
+        }
+        CHECK(unpin && unpinAll);
+    }
+    CHECK(s.clearAllPinned(-2) == 2);
+    const Chat *cc = s.chat(-2);
+    for (const Message &m : cc->messages) CHECK(!m.isPinned);
+    CHECK(s.clearAllPinned(-2) == 0);   // idempotent
+    CHECK(s.clearAllPinned(-99) == 0);  // unknown chat
+}
+
+// --- calendar paging completion (boxes tail-A) ---------------------------
+void testCalendarPaging() {
+    // Month shifting clamps to [2013-08, current month].
+    {
+        int y = 2026, m = 1;
+        comp::calendarShiftMonth(y, m, -1);
+        CHECK(y == 2025 && m == 12);
+        y = 2013; m = 8;
+        comp::calendarShiftMonth(y, m, -5);
+        CHECK(y == 2013 && m == 8);
+        CHECK(!comp::calendarCanGoPrev(2013, 8));
+        CHECK(comp::calendarCanGoPrev(2013, 9));
+        int cy = 0, cm = 0, cd = 0;
+        comp::calendarDateParts((int64_t)std::time(nullptr), cy, cm, cd);
+        CHECK(!comp::calendarCanGoNext(cy, cm));  // no future months
+        y = cy; m = cm;
+        comp::calendarShiftMonth(y, m, 3);
+        CHECK(y == cy && m == cm);
+    }
+    // Auto-page decision: month older than coverage pages; covered
+    // or exhausted or in-flight or errored months do not.
+    {
+        comp::CalendarState st;
+        st.open = true;
+        st.loaded = true;
+        st.morePages = true;
+        st.oldestLoadedDayKey = 20261207;
+        st.year = 2026; st.month = 12;
+        CHECK(!comp::calendarMonthNeedsPaging(st));  // covered month
+        st.month = 11;
+        CHECK(comp::calendarMonthNeedsPaging(st));  // older: page
+        st.pendingExtra = 5;
+        CHECK(!comp::calendarMonthNeedsPaging(st));  // in flight
+        st.pendingExtra = 0;
+        st.error = "boom";
+        CHECK(!comp::calendarMonthNeedsPaging(st));  // error: manual
+        st.error.clear();
+        st.morePages = false;
+        CHECK(!comp::calendarMonthNeedsPaging(st));  // exhausted
+    }
+    // Chaining + exhaustion: pages merge, coverage bound moves, a
+    // no-progress page ends paging instead of looping.
+    {
+        comp::CalendarState st;
+        st.open = true;
+        st.year = 2026; st.month = 11;
+        st.pendingExtra = 1;
+        CHECK(comp::applyCalendarResponse(
+            st, withExtra(calendarFrame(9, {{dayStart(2026, 12, 9), 101},
+                                            {dayStart(2026, 12, 7), 88}}),
+                          1)));
+        CHECK(st.oldestLoadedDayKey == 20261207);
+        CHECK(comp::calendarMonthNeedsPaging(st));  // Nov not covered
+        st.pendingExtra = 2;
+        CHECK(comp::applyCalendarResponse(
+            st, withExtra(calendarFrame(9, {{dayStart(2026, 12, 7), 88},
+                                            {dayStart(2026, 11, 20), 70}}),
+                          2)));
+        CHECK(st.oldestLoadedDayKey == 20261120);
+        CHECK(!comp::calendarMonthNeedsPaging(st));  // Nov covered
+        CHECK(comp::calendarMonthHasDays(st));
+        // Same tail page again: no progress -> exhausted.
+        st.pendingExtra = 3;
+        CHECK(comp::applyCalendarResponse(
+            st, withExtra(calendarFrame(9, {{dayStart(2026, 11, 20), 70}}),
+                          3)));
+        CHECK(!st.morePages);
+        // Empty page: exhausted too.
+        comp::CalendarState st2;
+        st2.open = true;
+        st2.pendingExtra = 4;
+        CHECK(comp::applyCalendarResponse(
+            st2, withExtra(calendarFrame(0, {}), 4)));
+        CHECK(st2.loaded && !st2.morePages);
+        CHECK(st2.oldestLoadedDayKey == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -530,6 +753,9 @@ int main() {
     testSavedAnimations();
     testPerStickerCells();
     testCalendar();
+    testReportPhoto();
+    testUnpinAll();
+    testCalendarPaging();
     std::printf("test_boxes_a: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

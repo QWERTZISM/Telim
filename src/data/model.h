@@ -258,7 +258,13 @@ struct Chat {
     int unreadReactions = 0;
     int unreadPollVotes = 0;
     bool pinned = false;
-    bool archived = false;  // position list is chatListArchive
+    bool archived = false;
+    // Boxes tail-A: chat.can_be_reported (td_api.tl:4396) gates
+    // reportChat/reportChatPhoto; hasPhoto = chat.photo (chatPhotoInfo
+    // :808) present. The reportable full-photo file id itself lives in
+    // PeerFull::photoFileId (only full chatPhoto photos can be reported).
+    bool canBeReported = false;
+    bool hasPhoto = false;  // position list is chatListArchive
     // Secret chats (kind == "Secret"): the TDLib secret_chat_id from
     // chatTypeSecret (td_api.tl:4207); 0 for every other chat.
     int32_t secretChatId = 0;
@@ -465,6 +471,10 @@ struct PeerFull {
     std::string businessLocation;  // business_info.location.address
     std::string businessHours;     // "09:00–18:00" summary, "" when none
     bool hasBusinessInfo = false;
+    // Largest chatPhoto size file id (fullInfo.photo.sizes[].photo.id,
+    // chatPhoto :1152) — the file_id reportChatPhoto (:17713) takes;
+    // 0 = no full photo known yet.
+    int32_t photoFileId = 0;
 };
 
 // One member row (info.md §2.7): userpic + name + status + tag pill +
@@ -679,6 +689,10 @@ public:
     // owned by HistoryState, not here — the caller clears it).
     bool applyMessageIsPinned(int64_t chatId, int64_t messageId,
                               bool isPinned);
+    // Boxes tail-A: clear isPinned on every window message of a chat
+    // (after unpinAllChatMessages succeeds, or in mock). Returns how
+    // many flags flipped; publishes one MessageUpdated per flip.
+    int clearAllPinned(int64_t chatId);
     // Full history page (getChatHistory response): replaces the window.
     void applyHistoryPage(int64_t chatId, const Json &messages);
     // Append a message to a chat's window directly (mock seeding and

@@ -630,6 +630,17 @@ int64_t ApiWrap::reportChat(int64_t chatId, const std::string &optionId,
     return td_.send(req);
 }
 
+int64_t ApiWrap::reportChatPhoto(int64_t chatId, int32_t fileId,
+                                 const std::string &reasonType,
+                                 const std::string &text) {
+    Json req = obj("reportChatPhoto");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("file_id", Json::makeInt(fileId));
+    req.set("reason", obj(reasonType.c_str()));
+    req.set("text", Json::makeStr(text));
+    return td_.send(req);
+}
+
 int64_t ApiWrap::requestSavedAnimations() {
     int64_t extra = td_.send(obj("getSavedAnimations"));
     pending_[extra] = "savedAnimations";

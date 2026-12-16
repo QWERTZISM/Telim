@@ -1099,6 +1099,47 @@ int drawUnpinMessageBox(cui_ctx *ui, UnpinMessageState &state) {
     return result;
 }
 
+int drawUnpinAllBox(cui_ctx *ui, UnpinAllState &state) {
+    int result = 0;
+    if (!ui || !state.open) return 0;
+    bool open = state.open;
+    cui_dialog_opts do_{};
+    do_.width = 360;
+    if (!cui_dialog_begin(ui, "Unpin all messages", &open, &do_)) {
+        state.open = false;
+        return -1;
+    }
+    state.open = open;
+    text(ui, state.mock
+                 ? "Unpin all messages in this chat? (MOCK — local "
+                   "only, nothing is sent.)"
+                 : "Unpin all messages in this chat? None of them will "
+                   "be shown at the top of the chat.",
+         CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+    cui_gap(ui, 8);
+    cui_box frow{};
+    frow.dir = CUI_ROW;
+    frow.gap = 8;
+    frow.width = CUI_FILL;
+    frow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &frow);
+    cui_spacer(ui);
+    cui_button_opts cbo{};
+    if (cui_button_ex(ui, "Cancel", &cbo)) {
+        result = -1;
+        state.open = false;
+    }
+    cui_button_opts ubo{};
+    ubo.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ui, "Unpin all", &ubo)) {
+        result = 1;
+        state.open = false;
+    }
+    cui_box_end(ui);
+    cui_dialog_end(ui);
+    return result;
+}
+
 // ------------------------------------------------------- delete-message box
 
 int drawDeleteMessageBox(cui_ctx *ui, DeleteMessageState &state) {
@@ -1557,6 +1598,199 @@ ReportBoxAction drawReportBox(cui_ctx *ui, ReportBoxState &state) {
     return action;
 }
 
+// ---------------------------------------------------- report-photo box
+// Boxes tail-A: reportChatPhoto (td_api.tl:17713), fixed ReportReason
+// list (:10334-:10361) — unlike reportChat there is no server step
+// machine, so the reasons are the scheme's, labelled in plain words.
+
+const std::vector<ReportPhotoReason> &reportPhotoReasons() {
+    static const std::vector<ReportPhotoReason> kReasons = {
+        {"reportReasonSpam", "Spam"},
+        {"reportReasonViolence", "Violence"},
+        {"reportReasonPornography", "Pornography"},
+        {"reportReasonChildAbuse", "Child abuse"},
+        {"reportReasonCopyright", "Copyright"},
+        {"reportReasonUnrelatedLocation", "Unrelated location"},
+        {"reportReasonFake", "Fake account"},
+        {"reportReasonIllegalDrugs", "Illegal drugs"},
+        {"reportReasonPersonalDetails", "Personal details"},
+        {"reportReasonCustom", "Other (custom)"},
+    };
+    return kReasons;
+}
+
+bool reportPhotoCanSubmit(const ReportPhotoState &state) {
+    if (state.fileId == 0 || state.pendingExtra != 0) return false;
+    const auto &reasons = reportPhotoReasons();
+    if (state.reasonIndex < 0 ||
+        state.reasonIndex >= (int)reasons.size())
+        return false;
+    if (std::string(reasons[state.reasonIndex].tdType) ==
+            "reportReasonCustom" &&
+        state.details[0] == '\0')
+        return false;
+    return true;
+}
+
+int64_t requestReportPhoto(ApiWrap &api, ReportPhotoState &state) {
+    if (state.chatId == 0 || !reportPhotoCanSubmit(state)) return 0;
+    int64_t extra = api.reportChatPhoto(
+        state.chatId, state.fileId,
+        reportPhotoReasons()[state.reasonIndex].tdType, state.details);
+    state.pendingExtra = extra;
+    state.step = ReportPhotoStep::Sending;
+    return extra;
+}
+
+bool applyReportPhotoResponse(ReportPhotoState &state, const Json &frame) {
+    if (state.pendingExtra == 0) return false;
+    const Json *extra = frame.find("@extra");
+    if (!extra || extra->asInt() != state.pendingExtra) return false;
+    state.pendingExtra = 0;
+    if (frame.tdType() == "ok") {
+        state.step = ReportPhotoStep::Done;
+        state.error.clear();
+    } else if (frame.tdType() == "error") {
+        const Json *msg = frame.find("message");
+        state.error = msg ? msg->asString() : "Report failed";
+        if (state.error.empty()) state.error = "Report failed";
+        state.step = ReportPhotoStep::Failed;
+    } else {
+        state.error = "Unexpected report response";
+        state.step = ReportPhotoStep::Failed;
+    }
+    return true;
+}
+
+ReportPhotoAction drawReportPhotoBox(cui_ctx *ui,
+                                     ReportPhotoState &state) {
+    ReportPhotoAction action;
+    if (!ui || !state.open) return action;
+    bool open = state.open;
+    cui_dialog_opts do_{};
+    do_.width = 400;
+    if (!cui_dialog_begin(ui, "Report photo", &open, &do_)) {
+        state.open = false;
+        action.close = true;
+        return action;
+    }
+    state.open = open;
+    auto footerClose = [&](const char *label) {
+        cui_gap(ui, 12);
+        cui_box frow{};
+        frow.dir = CUI_ROW;
+        frow.gap = 8;
+        frow.width = CUI_FILL;
+        frow.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &frow);
+        cui_spacer(ui);
+        cui_button_opts cbo{};
+        cbo.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ui, label, &cbo)) {
+            state.open = false;
+            action.close = true;
+        }
+        cui_box_end(ui);
+    };
+    if (state.step == ReportPhotoStep::Done) {
+        text(ui, state.mock
+                     ? "Thanks — your report was recorded. (MOCK — "
+                       "nothing was sent.)"
+                     : "Thanks — your report was sent to the Telegram "
+                       "moderators.",
+             CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        footerClose("Close");
+        cui_dialog_end(ui);
+        return action;
+    }
+    if (state.step == ReportPhotoStep::Failed) {
+        text(ui, "The report could not be sent:", CUI_FONT_BODY, 13,
+             CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        cui_gap(ui, 4);
+        text(ui, state.error.empty() ? "Unknown error" : state.error.c_str(),
+             CUI_FONT_BODY, 13, CUI_COLOR_DANGER, false, CUI_FILL);
+        footerClose("Close");
+        cui_dialog_end(ui);
+        return action;
+    }
+    if (state.step == ReportPhotoStep::Sending ||
+        state.pendingExtra != 0) {
+        text(ui, "Sending report…", CUI_FONT_BODY, 13,
+             CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+        cui_dialog_end(ui);
+        return action;
+    }
+    if (state.step == ReportPhotoStep::WaitingPhoto || state.fileId == 0) {
+        // Full photo id not known yet: main.cpp requests full info and
+        // fills fileId in (step flips to Reason there). Never invent
+        // an id — reportChatPhoto would report the wrong photo.
+        text(ui, "Loading this chat's photo…", CUI_FONT_BODY, 13,
+             CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
+        footerClose("Cancel");
+        cui_dialog_end(ui);
+        return action;
+    }
+    if (state.step == ReportPhotoStep::Reason) {
+        text(ui, state.mock
+                     ? "Why are you reporting this photo? (MOCK)"
+                     : "Why are you reporting this photo?",
+             CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+        cui_gap(ui, 8);
+        const auto &reasons = reportPhotoReasons();
+        for (int i = 0; i < (int)reasons.size(); i++) {
+            cui_button_opts obo{};
+            obo.variant = CUI_BUTTON_GHOST;
+            obo.width = CUI_FILL;
+            if (cui_button_ex(ui, reasons[i].label, &obo)) {
+                state.reasonIndex = i;
+                state.detailsError = false;
+                state.step = ReportPhotoStep::Text;
+            }
+        }
+        footerClose("Cancel");
+        cui_dialog_end(ui);
+        return action;
+    }
+    // Text step: details (optional except for a custom reason).
+    bool custom = state.reasonIndex >= 0 &&
+                  std::string(reportPhotoReasons()[state.reasonIndex]
+                                  .tdType) == "reportReasonCustom";
+    text(ui, custom ? "Add details about the report:"
+                    : "Add details about the report (optional):",
+         CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false, CUI_FILL);
+    cui_gap(ui, 8);
+    cui_input_opts io{};
+    io.placeholder = "Details (up to 1024 characters)";
+    io.height = 96;
+    if (state.detailsError) io.error = "Details are required.";
+    (void)cui_textarea_ex(ui, "report-photo-details", state.details,
+                          sizeof state.details, &io);
+    cui_gap(ui, 8);
+    cui_box frow{};
+    frow.dir = CUI_ROW;
+    frow.gap = 8;
+    frow.width = CUI_FILL;
+    frow.align = CUI_ALIGN_CENTER;
+    cui_row_begin(ui, &frow);
+    cui_button_opts bbo{};
+    if (cui_button_ex(ui, "Back", &bbo)) {
+        state.step = ReportPhotoStep::Reason;
+        state.detailsError = false;
+    }
+    cui_spacer(ui);
+    cui_button_opts rbo{};
+    rbo.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ui, "Report", &rbo)) {
+        if (custom && state.details[0] == '\0')
+            state.detailsError = true;
+        else
+            action.submit = true;
+    }
+    cui_box_end(ui);
+    cui_dialog_end(ui);
+    return action;
+}
+
 // ------------------------------------------------------------- calendar jump
 // Boxes-A: jump to a date via getChatMessageCalendar (td_api.tl:13535).
 
@@ -1643,6 +1877,51 @@ std::vector<CalendarCell> calendarMonthGrid(
     return cells;
 }
 
+void calendarShiftMonth(int &year, int &month, int delta) {
+    if (year < 1 || month < 1 || month > 12) return;
+    int total = year * 12 + (month - 1) + delta;
+    int nowY = 0, nowM = 0, nowD = 0;
+    calendarDateParts((int64_t)std::time(nullptr), nowY, nowM, nowD);
+    int hi = nowY * 12 + (nowM - 1);       // current month: no future
+    int lo = 2013 * 12 + (8 - 1);          // Telegram launch month
+    if (total > hi) total = hi;
+    if (total < lo) total = lo;
+    year = total / 12;
+    month = total % 12 + 1;
+}
+
+bool calendarCanGoNext(int year, int month) {
+    int y = year, m = month;
+    calendarShiftMonth(y, m, 1);
+    return y != year || m != month;
+}
+
+bool calendarCanGoPrev(int year, int month) {
+    int y = year, m = month;
+    calendarShiftMonth(y, m, -1);
+    return y != year || m != month;
+}
+
+bool calendarMonthHasDays(const CalendarState &state) {
+    int64_t lo = (int64_t)state.year * 10000 + state.month * 100 + 1;
+    int64_t hi = (int64_t)state.year * 10000 + state.month * 100 + 31;
+    auto it = state.days.lower_bound(lo);
+    return it != state.days.end() && it->first <= hi;
+}
+
+bool calendarMonthNeedsPaging(const CalendarState &state) {
+    if (!state.open || !state.loaded || !state.morePages) return false;
+    if (state.pendingExtra != 0 || !state.error.empty()) return false;
+    if (state.year < 1 || state.month < 1 || state.month > 12)
+        return false;
+    if (state.oldestLoadedDayKey == 0) return true;  // nothing yet
+    // Whole displayed month older than the oldest loaded day: its
+    // emptiness is not yet proven — page until covered/exhausted.
+    int64_t monthEndKey =
+        (int64_t)state.year * 10000 + state.month * 100 + 31;
+    return monthEndKey < state.oldestLoadedDayKey;
+}
+
 int64_t requestCalendar(ApiWrap &api, CalendarState &state, int64_t chatId,
                         int64_t fromMessageId) {
     if (chatId == 0 || state.pendingExtra != 0) return 0;
@@ -1650,6 +1929,7 @@ int64_t requestCalendar(ApiWrap &api, CalendarState &state, int64_t chatId,
         chatId, "searchMessagesFilterEmpty", fromMessageId);
     state.pendingExtra = extra;
     state.chatId = chatId;
+    state.error.clear();  // a (re)try supersedes the shown error
     return extra;
 }
 
@@ -1671,13 +1951,23 @@ bool applyCalendarResponse(CalendarState &state, const Json &frame) {
     // Days arrive newest first; merge into the map (a later page may
     // overlap the last day of the previous page — the doc warns the
     // last returned day can be partial).
-    for (const CalendarDay &d : parsed.days)
-        state.days[calendarDayKey(d.date)] = d;
+    size_t before = state.days.size();
+    int64_t prevOldestId = state.oldestLoadedMessageId;
+    for (const CalendarDay &d : parsed.days) {
+        int64_t key = calendarDayKey(d.date);
+        state.days[key] = d;
+        if (state.oldestLoadedDayKey == 0 ||
+            key < state.oldestLoadedDayKey)
+            state.oldestLoadedDayKey = key;
+    }
     if (!parsed.days.empty())
         state.oldestLoadedMessageId = parsed.days.back().firstMessageId;
-    // A page that returned days may have older ones behind it; an
-    // empty page means the calendar is exhausted.
-    state.morePages = !parsed.days.empty();
+    // Exhausted when a page is empty OR makes no progress (same
+    // oldest message and no new day — auto-paging must not loop on
+    // a server that keeps returning the same tail page).
+    state.morePages = !parsed.days.empty() &&
+                      (state.days.size() > before ||
+                       state.oldestLoadedMessageId != prevOldestId);
     state.loaded = true;
     state.error.clear();
     return true;
@@ -1708,6 +1998,8 @@ void seedCalendarDays(CalendarState &state,
         calendarDateParts(messages.back().date, state.year, state.month,
                           d);
     }
+    state.oldestLoadedDayKey =
+        state.days.empty() ? 0 : state.days.begin()->first;
     state.loaded = true;
     state.morePages = false;
     state.error.clear();
@@ -1742,23 +2034,17 @@ int64_t drawCalendarDialog(cui_ctx *ui, CalendarState &state) {
     cui_row_begin(ui, &hrow);
     cui_button_opts nbo{};
     nbo.size = CUI_SIZE_SM;
-    if (cui_button_ex(ui, "‹", &nbo)) {
-        if (--state.month < 1) {
-            state.month = 12;
-            state.year--;
-        }
-    }
+    nbo.disabled = !calendarCanGoPrev(state.year, state.month);
+    if (cui_button_ex(ui, "‹", &nbo))
+        calendarShiftMonth(state.year, state.month, -1);
     std::string title = std::string(kMonthNames[state.month - 1]) + " " +
                         std::to_string(state.year);
     text(ui, title.c_str(), CUI_FONT_BODY, 13, CUI_COLOR_FOREGROUND, false,
          CUI_FILL);
     cui_spacer(ui);
-    if (cui_button_ex(ui, "›", &nbo)) {
-        if (++state.month > 12) {
-            state.month = 1;
-            state.year++;
-        }
-    }
+    nbo.disabled = !calendarCanGoNext(state.year, state.month);
+    if (cui_button_ex(ui, "›", &nbo))
+        calendarShiftMonth(state.year, state.month, 1);
     cui_box_end(ui);
     cui_gap(ui, 4);
     text(ui, "Days with messages are clickable — the jump goes to the "
@@ -1818,6 +2104,18 @@ int64_t drawCalendarDialog(cui_ctx *ui, CalendarState &state) {
             return picked;
         }
     }
+    // Paging status (boxes tail-A): auto-paging covers months older
+    // than the loaded range; say so, and say when the calendar is
+    // exhausted instead of leaving a silently empty grid.
+    if (state.loaded && state.pendingExtra == 0 &&
+        state.error.empty() && !calendarMonthHasDays(state)) {
+        cui_gap(ui, 4);
+        text(ui, calendarMonthNeedsPaging(state)
+                     ? "Loading earlier days…"
+                     : "No messages in this month.",
+             CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, false,
+             CUI_FILL);
+    }
     cui_gap(ui, 8);
     cui_box frow{};
     frow.dir = CUI_ROW;
@@ -1827,7 +2125,10 @@ int64_t drawCalendarDialog(cui_ctx *ui, CalendarState &state) {
     cui_row_begin(ui, &frow);
     if (state.morePages && state.pendingExtra == 0) {
         cui_button_opts lbo{};
-        if (cui_button_ex(ui, "Load earlier days", &lbo))
+        if (cui_button_ex(ui,
+                          state.error.empty() ? "Load earlier days"
+                                              : "Retry loading days",
+                          &lbo))
             state.loadMoreRequested = true;
     }
     cui_spacer(ui);

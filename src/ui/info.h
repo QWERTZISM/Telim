@@ -32,6 +32,7 @@
 
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
+#include "ui/boxes_c.h"
 
 namespace telim::info {
 
@@ -49,7 +50,7 @@ enum class Pane {
     Members,      // full member list (search at >= 20 members)
     Statistics,   // channel/group statistics (getChatStatistics)
     Stories,      // stories grid + albums
-    Gifts,        // peer gifts (honest empty state — no TDLib fn)
+    Gifts,        // saved star gifts + collections (getReceivedGifts)
     Requests,     // join requests (accept/decline + undo toast)
     Downloads,    // downloads pane (from FileProgress)
     Polls,        // poll results for one message
@@ -78,11 +79,28 @@ struct InfoState {
     bool downloadsConfirmClear = false;
     std::string xlsxPath;     // last statistics export path
     std::string xlsxError;
+    // Gifts pane (tail B): saved gifts + collections, paged.
+    std::vector<boxes_c::ReceivedGiftInfo> gifts;
+    std::vector<boxes_c::GiftCollectionInfo> giftCollections;
+    int32_t giftsTotal = 0;
+    std::string giftsNextOffset;
+    int32_t giftsCollectionId = 0;  // 0 = all collections
+    bool giftsRequested = false;
+    bool giftCollectionsRequested = false;
+    int64_t giftsPendingExtra = 0;
+    int64_t giftCollectionsPendingExtra = 0;
+    std::string giftsNotice;
     bool statsRequested = false;
     bool membersRequested = false;
     bool requestsRequested = false;
     bool albumsRequested = false;
 };
+
+// Route a getReceivedGifts / getGiftCollections frame into the
+// gifts pane state. Returns true when consumed.
+bool applyInfoGiftsResponse(InfoState &state, const Json &frame);
+// Mock seed for the gifts pane (labelled mock rows).
+void seedMockInfoGifts(InfoState &state);
 
 void openPane(InfoState &state, Pane pane, int64_t chatId,
               int64_t userId = 0, int64_t messageId = 0);

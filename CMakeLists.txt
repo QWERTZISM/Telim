@@ -291,7 +291,7 @@ if(BUILD_TESTING)
     add_executable(test_profiles_settings tests/test_profiles_settings.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
-                   src/ui/boxes_b.cpp
+                   src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
@@ -407,7 +407,7 @@ if(BUILD_TESTING)
     add_executable(test_statistics tests/test_statistics.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
-                   src/ui/boxes_b.cpp
+                   src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
                    src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp

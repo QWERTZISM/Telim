@@ -97,8 +97,8 @@ int main() {
     }
     {
         bb::RingtonesState st;
-        st.sounds = {{1001, "Morning Chime", 2, true},
-                     {1002, "Soft Bell", 3, true}};
+        st.sounds = {{1001, "Morning Chime", 2, true, 0, "", false},
+                     {1002, "Soft Bell", 3, true, 0, "", false}};
         st.selected = 0;
         CHECK(bb::ringtonesSelectedSoundId(st) == -1);  // Default
         st.selected = 1;
@@ -314,7 +314,7 @@ int main() {
         bb::UsernameState mock;
         bb::seedMockUsername(mock);
         CHECK(mock.currentUsername == "telim_user");
-        CHECK(mock.otherUsernames.size() == 1);
+        CHECK(mock.otherUsernames.size() == 2);  // telim_dev + telim_old
         CHECK(std::string(mock.field) == "telim_user");
     }
 
@@ -451,6 +451,108 @@ int main() {
         bb::seedMockUrlAuthLink(link, "https://example.com/login");
         CHECK(link.variant == bb::UrlAuthVariant::OpenLink);
         CHECK(link.url == "https://example.com/login");
+    }
+
+
+    // ------------------------------------------ tail B: ringtone preview
+    {
+        // notificationSound.sound:file parsing (local fields).
+        Json snd = soundJson(21, 2, 1700000000, "Bell.mp3");
+        Json file = obj("file");
+        file.set("id", Json::makeInt(777));
+        Json local = obj("localFile");
+        local.set("path", Json::makeStr("/tmp/td/bell.mp3"));
+        local.set("is_downloading_completed", Json::makeBool(true));
+        file.set("local", local);
+        snd.set("sound", file);
+        api::NotificationSoundInfo info = api::parseNotificationSound(snd);
+        CHECK(info.fileId == 777);
+        CHECK(info.localPath == "/tmp/td/bell.mp3");
+        CHECK(info.downloadComplete);
+
+        bb::RingtonesState st;
+        st.sounds = {{21, "Bell", 2, false, 777, "/tmp/td/bell.mp3", true},
+                     {22, "Chime", 1, false, 778, "", false},
+                     {23, "NoFile", 1, false, 0, "", false},
+                     {24, "MockRow", 1, true, 779, "/tmp/x.mp3", true}};
+        st.volume = 50;
+        st.selected = 0;  // Default: no file
+        CHECK(bb::ringtonePreviewFor(st).action ==
+              bb::RingtonePreviewAction::NoFile);
+        st.selected = 2;
+        bb::RingtonePreview pv = bb::ringtonePreviewFor(st);
+        CHECK(pv.action == bb::RingtonePreviewAction::PlayLocal);
+        CHECK(pv.localPath == "/tmp/td/bell.mp3");
+        CHECK(pv.volume01 == 0.5f);
+        st.selected = 3;
+        pv = bb::ringtonePreviewFor(st);
+        CHECK(pv.action == bb::RingtonePreviewAction::Download);
+        CHECK(pv.fileId == 778);
+        st.selected = 4;
+        CHECK(bb::ringtonePreviewFor(st).action ==
+              bb::RingtonePreviewAction::Unavailable);
+        st.selected = 5;  // mock row never plays
+        CHECK(bb::ringtonePreviewFor(st).action ==
+              bb::RingtonePreviewAction::NoFile);
+        // Download completion routing via updateFile (file.local).
+        st.selected = 3;
+        st.previewFileId = 778;
+        st.previewExtra = 555;
+        Json upd = obj("updateFile");
+        Json f2 = obj("file");
+        f2.set("id", Json::makeInt(778));
+        Json l2 = obj("localFile");
+        l2.set("path", Json::makeStr("/tmp/td/chime.mp3"));
+        l2.set("is_downloading_completed", Json::makeBool(true));
+        f2.set("local", l2);
+        upd.set("file", f2);
+        CHECK(bb::applyRingtonesResponse(st, upd));
+        CHECK(st.previewReadyPath == "/tmp/td/chime.mp3");
+        CHECK(st.sounds[1].downloadComplete);
+        CHECK(st.previewFileId == 0);
+        // Download error routing.
+        st.previewFileId = 778;
+        st.previewExtra = 556;
+        CHECK(bb::applyRingtonesResponse(st, errorFrame("FILE_NOT_FOUND", 556)));
+        CHECK(st.status.find("Preview download failed") != std::string::npos);
+    }
+
+    // ------------------------------------------ tail B: UsernamesList
+    {
+        bb::UsernameState st;
+        bb::seedMockUsername(st);
+        CHECK(st.entries.size() == 3);
+        CHECK(st.otherUsernames.size() == 2);
+        // Tap loads the editor.
+        CHECK(bb::usernamesListSelect(st, 1));
+        CHECK(std::string(st.field) == "telim_dev");
+        CHECK(!bb::usernamesListSelect(st, 9));
+        // Add: local-only, validated, deduped.
+        CHECK(bb::usernamesListAdd(st, "telim_new"));
+        CHECK(st.entries.back().localOnly);
+        CHECK(!bb::usernamesListAdd(st, "telim_new"));
+        CHECK(!bb::usernamesListAdd(st, "x"));
+        // Remove: editable refused, others local removal.
+        CHECK(!bb::usernamesListRemove(st, 0));
+        CHECK(bb::usernamesListRemove(st, 3));
+        // Reorder sets the live intent; active names exclude local.
+        CHECK(bb::usernamesListMove(st, 1, -1));
+        CHECK(st.reorderPending);
+        CHECK(st.entries[0].name == "telim_dev");
+        std::vector<std::string> active = bb::usernamesActiveNames(st);
+        CHECK(active.size() == 2);  // telim_dev + telim_user (old disabled)
+        CHECK(active[0] == "telim_dev");
+        CHECK(!bb::usernamesListMove(st, 0, -1));
+        // Toggle sets live intent for server usernames.
+        int oldIdx = -1;
+        for (size_t i = 0; i < st.entries.size(); i++)
+            if (st.entries[i].name == "telim_old") oldIdx = (int)i;
+        CHECK(oldIdx >= 0);
+        CHECK(bb::usernamesListToggleActive(st, oldIdx));
+        CHECK(st.togglePending);
+        CHECK(st.toggleName == "telim_old");
+        CHECK(st.toggleActive);
+        CHECK(bb::usernamesActiveNames(st).size() == 3);
     }
 
     std::printf("boxes_b: %d checks, %d failures\n", checks, failures);

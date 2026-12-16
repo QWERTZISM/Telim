@@ -5,7 +5,13 @@
 #include "boxes_c.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+
+#include <sys/stat.h>
 
 namespace telim::boxes_c {
 namespace {
@@ -54,6 +60,10 @@ std::string jsonStr(const Json &o, const char *key) {
 int64_t jsonInt(const Json &o, const char *key, int64_t fallback = 0) {
     const Json *v = o.find(key);
     return v ? v->asInt(fallback) : fallback;
+}
+bool jsonBool(const Json &o, const char *key) {
+    const Json *v = o.find(key);
+    return v ? v->asBool(false) : false;
 }
 
 // --- CUI helpers (same shapes as src/ui/calls.cpp) -----------------------
@@ -278,6 +288,80 @@ Json buildGetChatOwnerAfterLeavingRequest(int64_t chatId) {
     return r;
 }
 
+Json buildGetGiftAuctionStateRequest(const std::string &auctionId) {
+    Json r = req("getGiftAuctionState");
+    r.set("auction_id", Json::makeStr(auctionId));
+    return r;
+}
+
+Json buildPlaceGiftAuctionBidRequest(int64_t giftId, int64_t starCount,
+                                     int64_t userId,
+                                     const std::string &text,
+                                     bool isPrivate) {
+    Json r = req("placeGiftAuctionBid");
+    r.set("gift_id", Json::makeInt(giftId));
+    r.set("star_count", Json::makeInt(starCount));
+    r.set("user_id", Json::makeInt(userId));
+    r.set("text", formattedText(text));
+    r.set("is_private", Json::makeBool(isPrivate));
+    return r;
+}
+
+Json buildGetGiftsForCraftingRequest(int64_t regularGiftId,
+                                     const std::string &offset,
+                                     int32_t limit) {
+    Json r = req("getGiftsForCrafting");
+    r.set("regular_gift_id", Json::makeInt(regularGiftId));
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return r;
+}
+
+Json buildCraftGiftRequest(
+    const std::vector<std::string> &receivedGiftIds) {
+    Json r = req("craftGift");
+    Json ids = Json::makeArr();
+    for (const std::string &id : receivedGiftIds)
+        ids.push(Json::makeStr(id));
+    r.set("received_gift_ids", ids);
+    return r;
+}
+
+namespace {
+Json messageSender(int64_t ownerId, bool ownerIsChat) {
+    Json j = req(ownerIsChat ? "messageSenderChat" : "messageSenderUser");
+    j.set(ownerIsChat ? "chat_id" : "user_id", Json::makeInt(ownerId));
+    return j;
+}
+}  // namespace
+
+Json buildGetReceivedGiftsRequest(int64_t ownerId, bool ownerIsChat,
+                                  int32_t collectionId, bool excludeUnsaved,
+                                  const std::string &offset, int32_t limit) {
+    Json r = req("getReceivedGifts");
+    r.set("business_connection_id", Json::makeStr(""));
+    r.set("owner_id", messageSender(ownerId, ownerIsChat));
+    r.set("collection_id", Json::makeInt(collectionId));
+    r.set("exclude_unsaved", Json::makeBool(excludeUnsaved));
+    r.set("exclude_saved", Json::makeBool(false));
+    r.set("exclude_unlimited", Json::makeBool(false));
+    r.set("exclude_upgradable", Json::makeBool(false));
+    r.set("exclude_non_upgradable", Json::makeBool(false));
+    r.set("exclude_upgraded", Json::makeBool(false));
+    r.set("exclude_without_colors", Json::makeBool(false));
+    r.set("exclude_hosted", Json::makeBool(false));
+    r.set("sort_by_price", Json::makeBool(false));
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return r;
+}
+
+Json buildGetGiftCollectionsRequest(int64_t ownerId, bool ownerIsChat) {
+    Json r = req("getGiftCollections");
+    r.set("owner_id", messageSender(ownerId, ownerIsChat));
+    return r;
+}
+
 // ---------------------------------------------------------------- stories
 std::string StoryPrivacy::label() const {
     switch (kind) {
@@ -293,12 +377,205 @@ bool storyCaptionTooLong(const std::string &caption) {
     return (int)caption.size() > kStoryCaptionMaxChars;
 }
 
+bool isValidStoryPeriod(int hours) {
+    for (int h : kStoryPeriodHours)
+        if (h == hours) return true;
+    return false;
+}
+
+int storyPeriodIndex(int hours) {
+    for (int i = 0; i < 4; i++)
+        if (kStoryPeriodHours[i] == hours) return i;
+    return 2;  // 24 h default
+}
+
 std::string validateStoryDraft(const StoryDraft &d) {
     if (d.mediaKind != "photo" && d.mediaKind != "video")
         return "Pick a photo or a video for the story.";
     if (d.mediaPath.empty()) return "No story media chosen yet.";
     if (storyCaptionTooLong(d.caption)) return "Caption is too long.";
+    if (!isValidStoryPeriod(d.activePeriodHours))
+        return "Story period must be 6, 12, 24 or 48 hours.";
     return "";
+}
+
+// ---------------------------------------------------- draft persistence
+std::string defaultStoryDraftsPath(const std::string &accountId) {
+    const char *home = std::getenv("HOME");
+    std::string base = home ? home : "";
+    std::string id;
+    for (char c : accountId) {
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_';
+        id += ok ? c : '_';
+    }
+    if (id.empty()) id = "default";
+    return base + "/.config/telim/story-drafts-" + id + ".json";
+}
+
+namespace {
+const char *privacyKindName(StoryPrivacyKind k) {
+    switch (k) {
+        case StoryPrivacyKind::Contacts: return "contacts";
+        case StoryPrivacyKind::CloseFriends: return "closeFriends";
+        case StoryPrivacyKind::SelectedUsers: return "selected";
+        case StoryPrivacyKind::Everyone: return "everyone";
+    }
+    return "everyone";
+}
+bool privacyKindFromName(const std::string &name, StoryPrivacyKind &out) {
+    if (name == "everyone") out = StoryPrivacyKind::Everyone;
+    else if (name == "contacts") out = StoryPrivacyKind::Contacts;
+    else if (name == "closeFriends") out = StoryPrivacyKind::CloseFriends;
+    else if (name == "selected") out = StoryPrivacyKind::SelectedUsers;
+    else return false;
+    return true;
+}
+}  // namespace
+
+Json storyDraftsToJson(const std::vector<StoryDraft> &drafts) {
+    Json root = Json::makeObj();
+    root.set("version", Json::makeInt(1));
+    Json arr = Json::makeArr();
+    for (const StoryDraft &d : drafts) {
+        Json j = Json::makeObj();
+        j.set("id", Json::makeInt(d.id));
+        j.set("media_kind", Json::makeStr(d.mediaKind));
+        j.set("media_path", Json::makeStr(d.mediaPath));
+        j.set("caption", Json::makeStr(d.caption));
+        j.set("privacy", Json::makeStr(privacyKindName(d.privacy.kind)));
+        j.set("except_user_ids", int64Array(d.privacy.exceptUserIds));
+        j.set("user_ids", int64Array(d.privacy.userIds));
+        j.set("active_period_hours", Json::makeInt(d.activePeriodHours));
+        j.set("protect_content", Json::makeBool(d.protectContent));
+        j.set("is_posted_to_chat_page",
+              Json::makeBool(d.isPostedToChatPage));
+        arr.push(j);
+    }
+    root.set("drafts", arr);
+    return root;
+}
+
+bool storyDraftsFromJson(const Json &root, std::vector<StoryDraft> &out,
+                         std::string &error) {
+    out.clear();
+    if (!root.isObject()) {
+        error = "Story drafts file is corrupt (not an object).";
+        return false;
+    }
+    const Json *arr = root.find("drafts");
+    if (!arr || !arr->isArray()) {
+        error = "Story drafts file is corrupt (no drafts list).";
+        return false;
+    }
+    std::vector<StoryDraft> parsed;
+    for (const Json &j : arr->arr) {
+        if (!j.isObject()) {
+            error = "Story drafts file is corrupt (bad draft entry).";
+            out.clear();
+            return false;
+        }
+        StoryDraft d;
+        d.id = (int)jsonInt(j, "id");
+        d.mediaKind = jsonStr(j, "media_kind");
+        d.mediaPath = jsonStr(j, "media_path");
+        d.caption = jsonStr(j, "caption");
+        if (!privacyKindFromName(jsonStr(j, "privacy"), d.privacy.kind)) {
+            error = "Story drafts file is corrupt (bad privacy).";
+            out.clear();
+            return false;
+        }
+        auto readIds = [&j](const char *key, std::vector<int64_t> &dst) {
+            const Json *a = j.find(key);
+            if (a && a->isArray())
+                for (const Json &v : a->arr) dst.push_back(v.asInt());
+        };
+        readIds("except_user_ids", d.privacy.exceptUserIds);
+        readIds("user_ids", d.privacy.userIds);
+        d.activePeriodHours = (int)jsonInt(j, "active_period_hours", 24);
+        d.protectContent = jsonBool(j, "protect_content");
+        d.isPostedToChatPage = jsonBool(j, "is_posted_to_chat_page");
+        std::string err = validateStoryDraft(d);
+        if (!err.empty()) {
+            error = "Story drafts file is corrupt (" + err + ")";
+            out.clear();
+            return false;
+        }
+        parsed.push_back(d);
+    }
+    out = parsed;
+    error.clear();
+    return true;
+}
+
+bool saveStoryDrafts(const std::string &path,
+                     const std::vector<StoryDraft> &drafts,
+                     std::string &error) {
+    if (path.empty()) {
+        error = "No story drafts path configured.";
+        return false;
+    }
+    std::filesystem::path p(path);
+    std::error_code ec;
+    if (p.has_parent_path())
+        std::filesystem::create_directories(p.parent_path(), ec);
+    std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) {
+            error = "Could not write story drafts file.";
+            return false;
+        }
+        out << storyDraftsToJson(drafts).dump() << "\n";
+        out.flush();
+        if (!out) {
+            error = "Could not write story drafts file.";
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    ::chmod(tmp.c_str(), 0600);
+    std::filesystem::rename(tmp, p, ec);
+    if (ec) {
+        error = "Could not replace story drafts file.";
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    ::chmod(path.c_str(), 0600);
+    error.clear();
+    return true;
+}
+
+bool loadStoryDrafts(const std::string &path,
+                     std::vector<StoryDraft> &out, std::string &error) {
+    out.clear();
+    std::ifstream in(path);
+    if (!in) {  // missing file = no drafts yet, not corruption
+        error.clear();
+        return true;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    Json root;
+    JsonParser parser(text);
+    if (!parser.parse(root)) {
+        error = "Story drafts file is corrupt (invalid JSON); "
+                "no drafts were loaded.";
+        out.clear();
+        return false;
+    }
+    return storyDraftsFromJson(root, out, error);
+}
+
+bool deleteStoryDraftsFile(const std::string &path, std::string &error) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    if (ec) {
+        error = "Could not delete story drafts file.";
+        return false;
+    }
+    error.clear();
+    return true;
 }
 
 // ---------------------------------------------------------------- reactions
@@ -387,6 +664,292 @@ std::vector<GiftOption> parseAvailableGifts(const Json &availableGifts) {
         out.push_back(o);
     }
     return out;
+}
+
+
+// ------------------------------------------------- received / saved gifts
+ReceivedGiftInfo parseReceivedGift(const Json &rg) {
+    ReceivedGiftInfo out;
+    if (!rg.isObject()) return out;
+    out.receivedGiftId = jsonStr(rg, "received_gift_id");
+    out.number = (int32_t)jsonInt(rg, "unique_gift_number");
+    out.isPrivate = jsonBool(rg, "is_private");
+    out.isSaved = jsonBool(rg, "is_saved");
+    out.isPinned = jsonBool(rg, "is_pinned");
+    out.canBeUpgraded = jsonBool(rg, "can_be_upgraded");
+    out.canBeTransferred = jsonBool(rg, "can_be_transferred");
+    out.sellStarCount = jsonInt(rg, "sell_star_count");
+    out.transferStarCount = jsonInt(rg, "transfer_star_count");
+    out.nextResaleDate = (int32_t)jsonInt(rg, "next_resale_date");
+    out.craftDate = (int32_t)jsonInt(rg, "craft_date");
+    if (const Json *ids = rg.find("collection_ids"))
+        if (ids->isArray())
+            for (const Json &v : ids->arr)
+                out.collectionIds.push_back((int32_t)v.asInt());
+    const Json *sent = rg.find("gift");
+    if (!sent || !sent->isObject()) return out;
+    const Json *gift = sent->find("gift");
+    if (!gift || !gift->isObject()) return out;
+    if (sent->tdType() == "sentGiftUpgraded") {
+        out.isUpgraded = true;
+        out.giftId = jsonInt(*gift, "regular_gift_id");
+        out.title = jsonStr(*gift, "title");
+        out.name = jsonStr(*gift, "name");
+        if (out.number == 0) out.number = (int32_t)jsonInt(*gift, "number");
+        out.usesOnChainResale = jsonBool(*gift, "uses_on_chain_resale");
+        out.canSendPurchaseOffer = jsonBool(*gift, "can_send_purchase_offer");
+        out.minOnChainOfferGramAmount =
+            jsonInt(*gift, "min_on_chain_purchase_offer_gram_amount");
+        out.ownerAddress = jsonStr(*gift, "owner_address");
+        out.giftAddress = jsonStr(*gift, "gift_address");
+        out.craftProbabilityPerMille =
+            (int32_t)jsonInt(*gift, "craft_probability_per_mille");
+        if (const Json *rp = gift->find("resale_parameters")) {
+            if (rp->isObject()) {
+                out.hasResale = true;
+                out.resaleStarCount = jsonInt(*rp, "star_count");
+                out.resaleGramCentCount = jsonInt(*rp, "gram_cent_count");
+                out.resaleGramAmount = jsonInt(*rp, "gram_amount");
+                out.resaleGramOnly = jsonBool(*rp, "gram_only");
+                out.resaleFixedOnChain = jsonBool(*rp, "is_fixed_on_chain");
+                out.resaleCanBeManaged = jsonBool(*rp, "can_be_managed");
+            }
+        }
+    } else {
+        out.giftId = jsonInt(*gift, "id");
+    }
+    if (out.title.empty())
+        out.title = out.name.empty()
+                        ? "Gift #" + std::to_string(out.giftId)
+                        : out.name;
+    return out;
+}
+
+namespace {
+ReceivedGiftsPage parseGiftPage(const Json &page) {
+    ReceivedGiftsPage out;
+    if (!page.isObject()) return out;
+    out.totalCount = (int32_t)jsonInt(page, "total_count");
+    out.areNotificationsEnabled =
+        jsonBool(page, "are_notifications_enabled");
+    out.nextOffset = jsonStr(page, "next_offset");
+    if (const Json *gifts = page.find("gifts"))
+        if (gifts->isArray())
+            for (const Json &g : gifts->arr)
+                out.gifts.push_back(parseReceivedGift(g));
+    return out;
+}
+}  // namespace
+
+ReceivedGiftsPage parseReceivedGifts(const Json &receivedGifts) {
+    return parseGiftPage(receivedGifts);
+}
+
+ReceivedGiftsPage parseGiftsForCrafting(const Json &giftsForCrafting) {
+    return parseGiftPage(giftsForCrafting);
+}
+
+std::vector<GiftCollectionInfo> parseGiftCollections(const Json &collections) {
+    std::vector<GiftCollectionInfo> out;
+    if (!collections.isObject()) return out;
+    const Json *arr = collections.find("collections");
+    if (!arr || !arr->isArray()) return out;
+    for (const Json &c : arr->arr) {
+        GiftCollectionInfo info;
+        info.id = (int32_t)jsonInt(c, "id");
+        info.name = jsonStr(c, "name");
+        info.giftCount = (int32_t)jsonInt(c, "gift_count");
+        out.push_back(info);
+    }
+    return out;
+}
+
+std::string giftResaleLabel(const ReceivedGiftInfo &g) {
+    if (!g.hasResale) {
+        if (g.usesOnChainResale)
+            return "On-chain gift; not listed for resale.";
+        return "Not listed for resale.";
+    }
+    std::string s = g.usesOnChainResale ? "On-chain resale: " : "Resale: ";
+    if (g.resaleStarCount > 0 && !g.resaleGramOnly)
+        s += std::to_string(g.resaleStarCount) + " Stars";
+    if (g.resaleGramCentCount > 0) {
+        if (g.resaleStarCount > 0 && !g.resaleGramOnly) s += " / ";
+        s += std::to_string(g.resaleGramCentCount / 100) + "." +
+             (g.resaleGramCentCount % 100 < 10 ? "0" : "") +
+             std::to_string(g.resaleGramCentCount % 100) + " TON";
+    }
+    if (g.resaleFixedOnChain) s += " (fixed on-chain price)";
+    if (g.resaleCanBeManaged) s += " — managed by you";
+    s += ". Display only — no TON transaction is signed or sent here.";
+    return s;
+}
+
+// ------------------------------------------------------------ gift auction
+GiftAuctionInfo parseGiftAuctionState(const Json &gas) {
+    GiftAuctionInfo out;
+    if (!gas.isObject() || gas.tdType() != "giftAuctionState") return out;
+    out.known = true;
+    if (const Json *gift = gas.find("gift")) {
+        out.giftId = jsonInt(*gift, "id");
+        out.starCount = jsonInt(*gift, "star_count");
+        out.giftTitle = "Gift #" + std::to_string(out.giftId);
+    }
+    const Json *state = gas.find("state");
+    if (!state || !state->isObject()) return out;
+    out.startDate = (int32_t)jsonInt(*state, "start_date");
+    out.endDate = (int32_t)jsonInt(*state, "end_date");
+    out.acquiredCount = (int32_t)jsonInt(*state, "acquired_item_count");
+    if (state->tdType() == "auctionStateFinished") {
+        out.finished = true;
+        out.averagePrice = jsonInt(*state, "average_price");
+        out.fragmentUrl = jsonStr(*state, "fragment_url");
+        return out;
+    }
+    out.minBid = jsonInt(*state, "min_bid");
+    out.currentRound = (int32_t)jsonInt(*state, "current_round_number");
+    out.totalRounds = (int32_t)jsonInt(*state, "total_round_count");
+    out.distributedCount =
+        (int32_t)jsonInt(*state, "distributed_item_count");
+    out.leftCount = (int32_t)jsonInt(*state, "left_item_count");
+    if (const Json *top = state->find("top_bidder_user_ids"))
+        if (top->isArray()) out.topBidderCount = (int)top->arr.size();
+    if (const Json *bid = state->find("user_bid")) {
+        if (bid->isObject()) {
+            out.userBidStars = jsonInt(*bid, "star_count");
+            out.nextBidStars = jsonInt(*bid, "next_bid_star_count");
+            out.userBidReturned = jsonBool(*bid, "was_returned");
+        }
+    }
+    return out;
+}
+
+int64_t giftAuctionMinNextBid(const GiftAuctionInfo &info) {
+    if (info.userBidStars > 0 && info.nextBidStars > 0)
+        return info.nextBidStars;
+    return info.minBid;
+}
+
+// ------------------------------------------------------------- gift crafting
+CraftResult parseCraftGiftResult(const Json &result) {
+    CraftResult out;
+    std::string t = result.tdType();
+    if (t == "craftGiftResultSuccess") {
+        out.kind = CraftResultKind::Success;
+        out.receivedGiftId = jsonStr(result, "received_gift_id");
+        if (const Json *gift = result.find("gift")) {
+            out.giftName = jsonStr(*gift, "name");
+            if (out.giftName.empty()) out.giftName = jsonStr(*gift, "title");
+            out.giftNumber = (int32_t)jsonInt(*gift, "number");
+        }
+    } else if (t == "craftGiftResultTooEarly") {
+        out.kind = CraftResultKind::TooEarly;
+        out.retryAfterSeconds = (int32_t)jsonInt(result, "retry_after");
+    } else if (t == "craftGiftResultInvalidGift") {
+        out.kind = CraftResultKind::InvalidGift;
+    } else if (t == "craftGiftResultFail") {
+        out.kind = CraftResultKind::Fail;
+    }
+    return out;
+}
+
+std::string craftResultLabel(const CraftResult &r) {
+    switch (r.kind) {
+        case CraftResultKind::Success:
+            return "Crafted " +
+                   (r.giftName.empty() ? std::string("a new gift")
+                                       : r.giftName) +
+                   (r.giftNumber > 0
+                        ? " #" + std::to_string(r.giftNumber)
+                        : "") +
+                   ".";
+        case CraftResultKind::TooEarly:
+            return "Too early to craft — retry in " +
+                   std::to_string(r.retryAfterSeconds) + " seconds.";
+        case CraftResultKind::InvalidGift:
+            return "One of the selected gifts cannot be used for crafting.";
+        case CraftResultKind::Fail:
+            return "Crafting failed; the selected gifts were not crafted.";
+        case CraftResultKind::Unknown:
+            return "Unknown crafting result.";
+    }
+    return "Unknown crafting result.";
+}
+
+bool craftToggleSelected(std::vector<std::string> &selected,
+                         const std::string &receivedGiftId) {
+    if (receivedGiftId.empty()) return false;
+    auto it = std::find(selected.begin(), selected.end(), receivedGiftId);
+    if (it != selected.end()) {
+        selected.erase(it);
+        return true;
+    }
+    selected.push_back(receivedGiftId);
+    return true;
+}
+
+bool craftSelectionValid(const std::vector<std::string> &selected) {
+    return selected.size() >= 2;
+}
+
+// ------------------------------------------------- on-chain purchase offers
+OnChainOfferInfo parseOnChainPurchaseOffer(const Json &content) {
+    OnChainOfferInfo out;
+    if (!content.isObject() ||
+        content.tdType() != "messageUpgradedGiftOnChainPurchaseOffer")
+        return out;
+    out.known = true;
+    out.isBuyer = jsonBool(content, "is_buyer");
+    out.gramAmount = jsonInt(content, "gram_amount");
+    out.feeBasisPoints = (int32_t)jsonInt(content, "fee_basis_points");
+    out.expirationDate = (int32_t)jsonInt(content, "expiration_date");
+    out.offerAddress = jsonStr(content, "offer_address");
+    if (const Json *gift = content.find("gift"))
+        out.giftName = jsonStr(*gift, "name");
+    const Json *state = content.find("state");
+    if (state && state->isObject()) {
+        std::string t = state->tdType();
+        if (t == "giftOnChainPurchaseOfferStatePending")
+            out.kind = OnChainOfferKind::Pending;
+        else if (t == "giftOnChainPurchaseOfferStateSettled")
+            out.kind = OnChainOfferKind::Settled;
+        else if (t == "giftOnChainPurchaseOfferStateAccepted")
+            out.kind = OnChainOfferKind::Accepted;
+        else if (t == "giftOnChainPurchaseOfferStateCanceling")
+            out.kind = OnChainOfferKind::Canceling;
+        else if (t == "giftOnChainPurchaseOfferStateDeclined") {
+            out.kind = OnChainOfferKind::Declined;
+            out.refundAmount = jsonInt(*state, "refund_amount", -1);
+        } else if (t == "giftOnChainPurchaseOfferStateCanceled") {
+            out.kind = OnChainOfferKind::Canceled;
+            out.refundAmount = jsonInt(*state, "refund_amount", -1);
+            out.fineAmount = jsonInt(*state, "fine_amount", -1);
+        } else if (t == "giftOnChainPurchaseOfferStateExpired") {
+            out.kind = OnChainOfferKind::Expired;
+            out.refundAmount = jsonInt(*state, "refund_amount", -1);
+        }
+    }
+    return out;
+}
+
+std::string onChainOfferLabel(const OnChainOfferInfo &info) {
+    if (!info.known) return "No on-chain offer.";
+    std::string state;
+    switch (info.kind) {
+        case OnChainOfferKind::Pending: state = "pending owner response"; break;
+        case OnChainOfferKind::Settled: state = "settled on TON"; break;
+        case OnChainOfferKind::Accepted: state = "accepted (in TON wallet)"; break;
+        case OnChainOfferKind::Canceling: state = "canceling, refunding"; break;
+        case OnChainOfferKind::Declined: state = "declined, refunded"; break;
+        case OnChainOfferKind::Canceled: state = "canceled"; break;
+        case OnChainOfferKind::Expired: state = "expired, refunded"; break;
+        case OnChainOfferKind::Unknown: state = "unknown state"; break;
+    }
+    std::string s = "On-chain offer" +
+                    (info.giftName.empty() ? "" : " for " + info.giftName) +
+                    ": " + state + ". Display only — no TON transaction "
+                    "is signed or sent here.";
+    return s;
 }
 
 // ---------------------------------------------------------------- stickers
@@ -518,7 +1081,7 @@ void seedMockStoryDrafts(StoryDraftBoxState &st) {
     std::strncpy(st.mediaPathBuf, a.mediaPath.c_str(), sizeof st.mediaPathBuf - 1);
     st.privacyIdx = 0;
     st.deleteConfirm = false;
-    st.notice = "Mock drafts — drafts are stored locally, never posted here.";
+    st.notice = "Mock drafts — saved to the per-account drafts file, never posted here.";
 }
 
 void seedMockStoryPrivacy(StoryPrivacyBoxState &st) {
@@ -571,6 +1134,62 @@ void seedMockStarGifts(StarGiftBoxState &st) {
     st.payForUpgrade = false;
     st.catalogueLoaded = true;  // mock catalogue, labelled as such
     st.notice = "Mock catalogue — no gift is sent in mock mode.";
+    // Auction mock (labelled): active, round 2/5, own bid returned.
+    st.auction = GiftAuctionInfo{};
+    st.auction.known = true;
+    st.auction.giftId = 102;
+    st.auction.giftTitle = "Golden Rose (mock auction)";
+    st.auction.starCount = 1500;
+    st.auction.minBid = 1600;
+    st.auction.currentRound = 2;
+    st.auction.totalRounds = 5;
+    st.auction.leftCount = 37;
+    st.auction.distributedCount = 13;
+    st.auction.topBidderCount = 4;
+    st.auction.userBidStars = 1550;
+    st.auction.nextBidStars = 1600;
+    st.auctionLoaded = true;
+    std::strncpy(st.auctionIdBuf, "mock-auction-102",
+                 sizeof st.auctionIdBuf - 1);
+    std::strncpy(st.bidBuf, "1600", sizeof st.bidBuf - 1);
+    st.bidConfirm = false;
+    // Crafting mock candidates.
+    st.craftCandidates.clear();
+    for (int i = 0; i < 4; i++) {
+        ReceivedGiftInfo g;
+        g.receivedGiftId = "mock-recv-" + std::to_string(i + 1);
+        g.title = "Plush Bear";
+        g.name = "PlushBear-" + std::to_string(100 + i);
+        g.giftId = 101;
+        g.number = 100 + i;
+        g.isUpgraded = true;
+        g.isSaved = true;
+        g.craftProbabilityPerMille = 120 + i * 30;
+        st.craftCandidates.push_back(g);
+    }
+    st.craftSelected = {"mock-recv-1", "mock-recv-2"};
+    st.craftLoaded = true;
+    st.craftConfirm = false;
+    st.craftResultKnown = false;
+    // On-chain mock display state.
+    st.onChainGift = ReceivedGiftInfo{};
+    st.onChainGift.title = "Diamond Ring";
+    st.onChainGift.name = "DiamondRing-7";
+    st.onChainGift.number = 7;
+    st.onChainGift.isUpgraded = true;
+    st.onChainGift.usesOnChainResale = true;
+    st.onChainGift.hasResale = true;
+    st.onChainGift.resaleGramCentCount = 1250;
+    st.onChainGift.resaleGramAmount = 12500000000LL;
+    st.onChainGift.resaleGramOnly = true;
+    st.onChainGift.resaleFixedOnChain = true;
+    st.onChainGift.canSendPurchaseOffer = true;
+    st.onChainOffer = OnChainOfferInfo{};
+    st.onChainOffer.known = true;
+    st.onChainOffer.kind = OnChainOfferKind::Pending;
+    st.onChainOffer.isBuyer = true;
+    st.onChainOffer.giftName = "DiamondRing-7";
+    st.onChainOffer.gramAmount = 11000000000LL;
 }
 
 void seedMockStickerCreator(StickerCreatorBoxState &st) {
@@ -652,13 +1271,19 @@ void drawStoryDraftBox(cui_ctx *ui, StoryDraftBoxState &st, ApiWrap *api,
     int privacyIdx = st.privacyIdx;
     if (cui_radio_group(ui, "boxes-c-draft-privacy", kPrivacyNames, 4, &privacyIdx))
         st.privacyIdx = privacyIdx;
-    const char *kPeriods[4] = {"6 hours", "12 hours", "24 hours", "48 hours"};
-    (void)kPeriods;
-    // Active period is fixed at the draft's value (24 h default) — the
-    // 6/12/24/48 picker is deferred so the dialog fits the window; the
-    // value is still stored on the draft and honoured at post time.
-    text(ui, "Active for " +
-             std::to_string(st.editing.activePeriodHours) + " hours.");
+    text(ui, "Active period");
+    const char *kPeriods[4] = {"6h", "12h", "24h", "48h"};
+    int periodIdx = storyPeriodIndex(st.editing.activePeriodHours);
+    cui_box periodRow{};
+    periodRow.dir = CUI_ROW;
+    periodRow.gap = 12;
+    periodRow.width = CUI_FILL;
+    cui_row_begin(ui, &periodRow);
+    for (int i = 0; i < 4; i++) {
+        if (cui_radio_ex(ui, kPeriods[i], &periodIdx, i, nullptr))
+            st.editing.activePeriodHours = kStoryPeriodHours[periodIdx];
+    }
+    cui_box_end(ui);
     (void)cui_checkbox_ex(ui, "Keep on my page after expiry",
                           &st.editing.isPostedToChatPage, nullptr);
     (void)cui_checkbox_ex(ui, "Protect content (no screenshots / forwards)",
@@ -678,18 +1303,31 @@ void drawStoryDraftBox(cui_ctx *ui, StoryDraftBoxState &st, ApiWrap *api,
         std::string err = validateStoryDraft(st.editing);
         if (!err.empty()) {
             st.notice = err;
-        } else if (mock) {
-            st.notice = "Draft saved locally (mock) — nothing posted.";
+        } else {
             if (st.selected < 0) {
-                st.editing.id = (int)st.drafts.size() + 1;
+                int maxId = 0;
+                for (const StoryDraft &d : st.drafts)
+                    if (d.id > maxId) maxId = d.id;
+                st.editing.id = maxId + 1;
                 st.drafts.push_back(st.editing);
                 st.selected = (int)st.drafts.size() - 1;
             } else {
                 st.drafts[st.selected] = st.editing;
             }
-        } else if (api) {
-            st.notice = "Live posting is not available in this build — "
-                        "draft saved locally only.";
+            if (!st.draftsPath.empty()) {
+                std::string saveErr;
+                if (saveStoryDrafts(st.draftsPath, st.drafts, saveErr))
+                    st.notice = std::string("Draft saved to disk") +
+                                (mock ? " (mock) — nothing posted."
+                                      : " — nothing posted yet.");
+                else
+                    st.notice = "Draft kept in memory only: " + saveErr;
+            } else {
+                st.notice = mock
+                    ? "Draft saved locally (mock) — nothing posted."
+                    : "Draft saved locally only — nothing posted yet.";
+            }
+            (void)api;
         }
     }
     if (st.selected >= 0) {
@@ -701,7 +1339,16 @@ void drawStoryDraftBox(cui_ctx *ui, StoryDraftBoxState &st, ApiWrap *api,
                 st.drafts.erase(st.drafts.begin() + st.selected);
                 st.selected = -1;
                 st.deleteConfirm = false;
-                st.notice = "Draft deleted.";
+                if (!st.draftsPath.empty()) {
+                    std::string saveErr;
+                    st.notice = saveStoryDrafts(st.draftsPath, st.drafts,
+                                                 saveErr)
+                                    ? "Draft deleted (saved to disk)."
+                                    : "Draft deleted in memory only: " +
+                                          saveErr;
+                } else {
+                    st.notice = "Draft deleted.";
+                }
             }
             if (fullButton(ui, "Keep draft")) st.deleteConfirm = false;
         }
@@ -867,10 +1514,180 @@ void drawReactionsSettingsBox(cui_ctx *ui, ReactionsSettingsBoxState &st,
 void drawStarGiftBox(cui_ctx *ui, StarGiftBoxState &st, ApiWrap *api, bool mock) {
     if (!st.open) return;
     bool open = st.open;
-    if (!dialogBegin(ui, "Send a gift", open, 460)) return;
+    if (!dialogBegin(ui, "Star gifts", open, 460)) return;
     st.open = open;
     if (!open) { cui_dialog_end(ui); return; }
-    text(ui, "To: " + st.recipientName + "  (mock recipient)");
+    const char *kModes[4] = {"Send gift", "Auction", "Crafting",
+                             "On-chain / resale"};
+    if (cui_radio_group(ui, "boxes-c-gift-mode", kModes, 4, &st.mode))
+        st.bidConfirm = st.craftConfirm = false;
+    cui_separator(ui);
+    if (st.mode == 1) {
+        // ---- auction state + bid (Stars spend, explicit confirm)
+        inputRow(ui, "boxes-c-auction-id", st.auctionIdBuf,
+                 sizeof st.auctionIdBuf, "Auction id", "auction id");
+        if (fullButton(ui, "Load auction state")) {
+            if (mock) {
+                st.notice = "Mock auction shown — no request sent.";
+            } else if (api) {
+                st.auctionPendingExtra =
+                    api->gifts().getGiftAuctionState(st.auctionIdBuf);
+                st.notice = "Loading auction state…";
+            }
+        }
+        if (!st.auctionLoaded) {
+            text(ui, "No auction loaded yet.");
+        } else if (st.auction.finished) {
+            text(ui, st.auction.giftTitle + " — auction finished.");
+            text(ui, "Average price: " +
+                     std::to_string(st.auction.averagePrice) + " Stars, " +
+                     std::to_string(st.auction.acquiredCount) +
+                     " acquired.");
+            if (!st.auction.fragmentUrl.empty())
+                note(ui, st.auction.fragmentUrl.c_str());
+        } else {
+            text(ui, st.auction.giftTitle + " — round " +
+                     std::to_string(st.auction.currentRound) + "/" +
+                     std::to_string(st.auction.totalRounds) + ", " +
+                     std::to_string(st.auction.leftCount) + " left, " +
+                     std::to_string(st.auction.topBidderCount) +
+                     " top bidders.");
+            text(ui, "Minimum next bid: " +
+                     std::to_string(giftAuctionMinNextBid(st.auction)) +
+                     " Stars" +
+                     (st.auction.userBidStars > 0
+                          ? " (your bid: " +
+                                std::to_string(st.auction.userBidStars) +
+                                (st.auction.userBidReturned ? ", returned)"
+                                                            : ")")
+                          : " (no bid yet)"));
+            inputRow(ui, "boxes-c-auction-bid", st.bidBuf,
+                     sizeof st.bidBuf, "Your bid (Stars)", "1600");
+            int64_t bid = std::atoll(st.bidBuf);
+            if (!st.bidConfirm) {
+                if (fullButton(ui, "Place bid…", true,
+                               bid < giftAuctionMinNextBid(st.auction)))
+                    st.bidConfirm = true;
+                if (bid < giftAuctionMinNextBid(st.auction))
+                    note(ui, "Bid is below the minimum next bid.");
+            } else {
+                text(ui, "Place a bid of " + std::to_string(bid) +
+                         " Stars for " + st.recipientName +
+                         "? Stars are spent if you win.");
+                if (fullButton(ui, "Confirm bid — spend Stars", true)) {
+                    if (mock) {
+                        st.notice =
+                            "Not sent — mock mode. No Stars spent, "
+                            "no bid placed.";
+                        st.bidConfirm = false;
+                    } else if (api) {
+                        st.bidPendingExtra =
+                            st.auction.userBidStars > 0 &&
+                                    !st.auction.userBidReturned
+                                ? api->gifts().increaseGiftAuctionBid(
+                                      st.auction.giftId, bid)
+                                : api->gifts().placeGiftAuctionBid(
+                                      st.auction.giftId, bid,
+                                      st.recipientId, st.messageBuf,
+                                      st.isPrivate);
+                        st.notice = "Bid request sent…";
+                    }
+                }
+                if (fullButton(ui, "Cancel bid")) st.bidConfirm = false;
+            }
+        }
+        if (!st.notice.empty()) note(ui, st.notice.c_str());
+        if (fullButton(ui, "Close")) st.open = false;
+        cui_dialog_end(ui);
+        return;
+    }
+    if (st.mode == 2) {
+        // ---- crafting selection + result states
+        text(ui, "Pick gifts to craft into a new gift. Selected gifts "
+                 "are permanently consumed on success.");
+        if (fullButton(ui, "Load crafting candidates")) {
+            if (mock) {
+                st.notice = "Mock candidates shown — no request sent.";
+            } else if (api && st.selected >= 0) {
+                st.craftListPendingExtra = api->gifts().getGiftsForCrafting(
+                    st.gifts[(size_t)st.selected].id, "", 50);
+                st.notice = "Loading crafting candidates…";
+            } else {
+                st.notice = "Pick a gift in Send mode first.";
+            }
+        }
+        if (!st.craftLoaded || st.craftCandidates.empty())
+            text(ui, "No crafting candidates loaded.");
+        for (const ReceivedGiftInfo &g : st.craftCandidates) {
+            bool sel = std::find(st.craftSelected.begin(),
+                                 st.craftSelected.end(),
+                                 g.receivedGiftId) !=
+                       st.craftSelected.end();
+            std::string row = (sel ? "[x] " : "[ ] ") + g.title + " #" +
+                              std::to_string(g.number);
+            if (g.craftProbabilityPerMille > 0)
+                row += " (" +
+                       std::to_string(g.craftProbabilityPerMille / 10) +
+                       "." +
+                       std::to_string(g.craftProbabilityPerMille % 10) +
+                       "% craft chance)";
+            if (fullButton(ui, row.c_str()))
+                (void)craftToggleSelected(st.craftSelected,
+                                          g.receivedGiftId);
+        }
+        text(ui, std::to_string(st.craftSelected.size()) +
+                 " selected (at least 2 needed).");
+        if (st.craftResultKnown)
+            text(ui, craftResultLabel(st.craftResult));
+        if (!st.craftConfirm) {
+            if (fullButton(ui, "Craft gift…", true,
+                           !craftSelectionValid(st.craftSelected)))
+                st.craftConfirm = true;
+        } else {
+            text(ui, "Craft from " +
+                     std::to_string(st.craftSelected.size()) +
+                     " gifts? They will be permanently lost on success.");
+            if (fullButton(ui, "Confirm craft", true)) {
+                if (mock) {
+                    st.notice = "Not crafted — mock mode. No gift was "
+                                "consumed or created.";
+                    st.craftConfirm = false;
+                } else if (api) {
+                    st.craftPendingExtra =
+                        api->gifts().craftGift(st.craftSelected);
+                    st.notice = "Crafting request sent…";
+                }
+            }
+            if (fullButton(ui, "Cancel craft")) st.craftConfirm = false;
+        }
+        if (!st.notice.empty()) note(ui, st.notice.c_str());
+        if (fullButton(ui, "Close")) st.open = false;
+        cui_dialog_end(ui);
+        return;
+    }
+    if (st.mode == 3) {
+        // ---- on-chain resale / offer states: display only
+        text(ui, st.onChainGift.title + " #" +
+                 std::to_string(st.onChainGift.number) +
+                 (st.onChainGift.name.empty()
+                      ? ""
+                      : " (" + st.onChainGift.name + ")"));
+        text(ui, giftResaleLabel(st.onChainGift));
+        if (st.onChainGift.canSendPurchaseOffer)
+            note(ui, "Purchase offers are possible for this gift; "
+                     "sending one needs a TON transaction, which this "
+                     "box does not sign or send.");
+        text(ui, onChainOfferLabel(st.onChainOffer));
+        note(ui, "On-chain buy / list / delist / offer actions need "
+                 "TON wallet signing and are not performed here.");
+        if (!st.notice.empty()) note(ui, st.notice.c_str());
+        if (fullButton(ui, "Close")) st.open = false;
+        cui_dialog_end(ui);
+        return;
+    }
+    // ---- mode 0: regular send (existing flow)
+    text(ui, "To: " + st.recipientName +
+             (mock ? "  (mock recipient)" : ""));
     cui_separator(ui);
     if (!st.catalogueLoaded) {
         text(ui, "Gift catalogue not loaded yet.");
@@ -897,12 +1714,12 @@ void drawStarGiftBox(cui_ctx *ui, StarGiftBoxState &st, ApiWrap *api, bool mock)
                           &st.isPrivate, nullptr);
     (void)cui_checkbox_ex(ui, "Pay for upgrade (receiver upgrades free)",
                           &st.payForUpgrade, nullptr);
-    note(ui, "Auctions, crafting and on-chain (TON) gifts are not available "
-             "in this build — regular star gifts only.");
     if (!st.notice.empty()) note(ui, st.notice.c_str());
-    bool canSend = st.selected >= 0 && !st.gifts[st.selected].isSoldOut();
+    bool canSend = st.selected >= 0 &&
+                   st.selected < (int)st.gifts.size() &&
+                   !st.gifts[(size_t)st.selected].isSoldOut();
     if (fullButton(ui, "Send gift", true, !canSend)) {
-        const GiftOption &g = st.gifts[st.selected];
+        const GiftOption &g = st.gifts[(size_t)st.selected];
         std::string err = validateSendGift(g.id, st.recipientId, st.messageBuf);
         if (!err.empty()) {
             st.notice = err;
@@ -1068,6 +1885,74 @@ void drawFutureOwnerBox(cui_ctx *ui, FutureOwnerBoxState &st, ApiWrap *api,
 }
 
 }  // namespace
+
+bool applyStarGiftResponse(StarGiftBoxState &st, const Json &frame) {
+    const Json *extra = frame.find("@extra");
+    int64_t ex = extra ? extra->asInt() : 0;
+    auto frameError = [&frame]() {
+        const Json *m = frame.find("message");
+        return m ? m->asString() : std::string("Unknown error");
+    };
+    if (st.auctionPendingExtra != 0 && ex == st.auctionPendingExtra) {
+        st.auctionPendingExtra = 0;
+        if (frame.tdType() == "giftAuctionState") {
+            st.auction = parseGiftAuctionState(frame);
+            st.auctionLoaded = st.auction.known;
+            st.notice = st.auctionLoaded ? "Auction state loaded."
+                                         : "Auction state not recognised.";
+        } else if (frame.tdType() == "error") {
+            st.notice = "Auction load failed: " + frameError();
+        }
+        return true;
+    }
+    if (st.bidPendingExtra != 0 && ex == st.bidPendingExtra) {
+        st.bidPendingExtra = 0;
+        st.bidConfirm = false;
+        st.notice = frame.tdType() == "error"
+                        ? "Bid failed: " + frameError()
+                        : "Bid placed.";
+        return true;
+    }
+    if (st.craftListPendingExtra != 0 && ex == st.craftListPendingExtra) {
+        st.craftListPendingExtra = 0;
+        if (frame.tdType() == "giftsForCrafting") {
+            ReceivedGiftsPage page = parseGiftsForCrafting(frame);
+            st.craftCandidates = page.gifts;
+            st.craftNextOffset = page.nextOffset;
+            st.craftLoaded = true;
+            st.notice = "Crafting candidates loaded.";
+        } else if (frame.tdType() == "error") {
+            st.notice = "Crafting list failed: " + frameError();
+        }
+        return true;
+    }
+    if (st.craftPendingExtra != 0 && ex == st.craftPendingExtra) {
+        st.craftPendingExtra = 0;
+        st.craftConfirm = false;
+        if (frame.tdType() == "error") {
+            st.notice = "Crafting failed: " + frameError();
+        } else {
+            st.craftResult = parseCraftGiftResult(frame);
+            st.craftResultKnown = true;
+            st.notice = craftResultLabel(st.craftResult);
+            if (st.craftResult.kind == CraftResultKind::Success)
+                st.craftSelected.clear();
+        }
+        return true;
+    }
+    // Live auction updates carry no @extra.
+    if (frame.tdType() == "updateGiftAuctionState") {
+        if (const Json *state = frame.find("state")) {
+            GiftAuctionInfo info = parseGiftAuctionState(*state);
+            if (info.known && info.giftId == st.auction.giftId) {
+                st.auction = info;
+                st.auctionLoaded = true;
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 bool drawBoxesC(cui_ctx *ui, BoxesCState &st, telim::ApiWrap *api, bool mock) {
     bool closed = false;

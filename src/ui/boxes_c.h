@@ -51,12 +51,16 @@
 //     documented UNVERIFIED. transferGift (:17288) is the OWNED-gift
 //     transfer (business_connection_id/received_gift_id/new_owner_id/
 //     star_count) — NOT the send path; do not confuse them.
-//   * Auctions / crafting / on-chain buy-offer-sale: TDLib has the
-//     auction state/bid functions and the on-chain offer transaction
-//     builders, but the TON wallet signing itself is custom P3 work
-//     (see src/wallet/). This tranche builds the regular star-gift
-//     send flow only; auction/craft/on-chain boxes are honest
-//     "not available in this build" states, never faked.
+//   * Tail B: auctions / crafting / saved gifts ARE wired —
+//     getGiftAuctionState :17204, placeGiftAuctionBid :17222 (Stars
+//     spend, explicit confirm, never in mock), increaseGiftAuctionBid
+//     :17227, getGiftsForCrafting :17401, craftGift :17281 (result
+//     states :1904-1913), getReceivedGifts :17391 +
+//     getGiftCollections :17463 (saved gifts/collections pane).
+//     On-chain resale/offer states (upgradedGift :1814,
+//     giftResaleParameters :1639, GiftOnChainPurchaseOfferState
+//     :1317-1339, messageUpgradedGiftOnChainPurchaseOffer :6566) are
+//     parsed and displayed only: no TON signing/sending here.
 //   * uploadStickerFile (:18161), createNewStickerSet (:18179, title
 //     1-64 chars, name 0-64, 1-120 stickers / 1-200 custom emoji),
 //     addStickerToSet (:18185), replaceStickerInSet,
@@ -142,6 +146,17 @@ Json buildCanTransferOwnershipRequest();
 Json buildTransferChatOwnershipRequest(int64_t chatId, int64_t userId,
                                        const std::string &password);
 Json buildGetChatOwnerAfterLeavingRequest(int64_t chatId);
+Json buildGetGiftAuctionStateRequest(const std::string &auctionId);
+Json buildPlaceGiftAuctionBidRequest(int64_t giftId, int64_t starCount,
+                                     int64_t userId,
+                                     const std::string &text, bool isPrivate);
+Json buildGetGiftsForCraftingRequest(int64_t regularGiftId,
+                                     const std::string &offset, int32_t limit);
+Json buildCraftGiftRequest(const std::vector<std::string> &receivedGiftIds);
+Json buildGetReceivedGiftsRequest(int64_t ownerId, bool ownerIsChat,
+                                  int32_t collectionId, bool excludeUnsaved,
+                                  const std::string &offset, int32_t limit);
+Json buildGetGiftCollectionsRequest(int64_t ownerId, bool ownerIsChat);
 
 // ---------------------------------------------------------------- stories
 // Story privacy kind, mirroring StoryPrivacySettings (:10075-:10085).
@@ -155,8 +170,8 @@ struct StoryPrivacy {
 };
 
 // A local story draft (tdesktop story_drafts_box.cpp:162 — drafts are
-// client-side storage; Telim persists them in-memory for the session,
-// P3 to write them to disk). Media itself is a local file path.
+// client-side storage; Telim persists them to a per-account JSON file
+// under the config dir, atomic replace, 0600). Media is a local path.
 struct StoryDraft {
     int id = 0;
     std::string mediaKind;  // "photo" | "video"
@@ -173,6 +188,25 @@ struct StoryDraft {
 constexpr int kStoryCaptionMaxChars = 1024;
 std::string validateStoryDraft(const StoryDraft &d);
 bool storyCaptionTooLong(const std::string &caption);
+// Active-period picker options (hours) and index mapping; unknown
+// values snap to 24 h (index 2).
+constexpr int kStoryPeriodHours[4] = {6, 12, 24, 48};
+int storyPeriodIndex(int hours);
+bool isValidStoryPeriod(int hours);
+// Draft disk persistence (per-account/config JSON). Save is atomic
+// (tmp file + rename) with 0600 permissions. Load of a missing file
+// is an empty list; a corrupt file returns false with `error` set
+// and leaves `out` empty — never a partial/fabricated draft.
+std::string defaultStoryDraftsPath(const std::string &accountId);
+Json storyDraftsToJson(const std::vector<StoryDraft> &drafts);
+bool storyDraftsFromJson(const Json &root, std::vector<StoryDraft> &out,
+                         std::string &error);
+bool saveStoryDrafts(const std::string &path,
+                     const std::vector<StoryDraft> &drafts,
+                     std::string &error);
+bool loadStoryDrafts(const std::string &path,
+                     std::vector<StoryDraft> &out, std::string &error);
+bool deleteStoryDraftsFile(const std::string &path, std::string &error);
 
 // Close-friends / blocklist peer chooser state (story_privacy_box.cpp).
 struct StoryPeersState {
@@ -243,6 +277,123 @@ constexpr int kGiftTextMaxChars = 255;
 std::string validateSendGift(int64_t giftId, int64_t ownerId,
                              const std::string &text);
 std::vector<GiftOption> parseAvailableGifts(const Json &availableGifts);
+
+// ------------------------------------------------- received / saved gifts
+struct ReceivedGiftInfo {
+    std::string receivedGiftId;
+    std::string title;       // upgraded title or "Gift #id"
+    std::string name;        // upgraded unique name, "" if regular
+    int64_t giftId = 0;      // regular gift id (crafting key)
+    int32_t number = 0;      // unique gift number
+    bool isUpgraded = false;
+    bool isSaved = false;
+    bool isPinned = false;
+    bool isPrivate = false;
+    bool canBeUpgraded = false;
+    bool canBeTransferred = false;
+    int64_t sellStarCount = 0;
+    int64_t transferStarCount = 0;
+    int32_t nextResaleDate = 0;
+    int32_t craftDate = 0;
+    std::vector<int32_t> collectionIds;
+    // On-chain resale (upgradedGift :1814 / giftResaleParameters :1639).
+    bool usesOnChainResale = false;
+    bool hasResale = false;
+    int64_t resaleStarCount = 0;
+    int64_t resaleGramCentCount = 0;
+    int64_t resaleGramAmount = 0;  // smallest TON units, exact
+    bool resaleGramOnly = false;
+    bool resaleFixedOnChain = false;
+    bool resaleCanBeManaged = false;
+    bool canSendPurchaseOffer = false;
+    int64_t minOnChainOfferGramAmount = 0;
+    std::string ownerAddress;
+    std::string giftAddress;  // non-empty = minted
+    int32_t craftProbabilityPerMille = 0;
+};
+ReceivedGiftInfo parseReceivedGift(const Json &receivedGift);
+struct ReceivedGiftsPage {
+    int32_t totalCount = 0;
+    std::vector<ReceivedGiftInfo> gifts;
+    bool areNotificationsEnabled = false;
+    std::string nextOffset;  // "" = no more pages
+};
+ReceivedGiftsPage parseReceivedGifts(const Json &receivedGifts);
+// giftsForCrafting has the same gift rows + next_offset.
+ReceivedGiftsPage parseGiftsForCrafting(const Json &giftsForCrafting);
+struct GiftCollectionInfo {
+    int32_t id = 0;
+    std::string name;
+    int32_t giftCount = 0;
+};
+std::vector<GiftCollectionInfo> parseGiftCollections(const Json &collections);
+// Human resale/on-chain line; display only, never a TON send.
+std::string giftResaleLabel(const ReceivedGiftInfo &g);
+
+// ------------------------------------------------------------ gift auction
+struct GiftAuctionInfo {
+    bool known = false;
+    bool finished = false;
+    int64_t giftId = 0;
+    std::string giftTitle;
+    int64_t starCount = 0;
+    int64_t minBid = 0;
+    int32_t startDate = 0;
+    int32_t endDate = 0;
+    int32_t currentRound = 0;
+    int32_t totalRounds = 0;
+    int32_t distributedCount = 0;
+    int32_t leftCount = 0;
+    int32_t acquiredCount = 0;
+    int topBidderCount = 0;
+    int64_t userBidStars = 0;    // 0 = no bid yet
+    int64_t nextBidStars = 0;    // userAuctionBid.next_bid_star_count
+    bool userBidReturned = false;
+    int64_t averagePrice = 0;    // finished only
+    std::string fragmentUrl;     // finished only
+};
+GiftAuctionInfo parseGiftAuctionState(const Json &giftAuctionState);
+// Minimum acceptable next bid (min_bid, or next_bid when bidding).
+int64_t giftAuctionMinNextBid(const GiftAuctionInfo &info);
+
+// ------------------------------------------------------------- gift crafting
+enum class CraftResultKind { Success, TooEarly, InvalidGift, Fail, Unknown };
+struct CraftResult {
+    CraftResultKind kind = CraftResultKind::Unknown;
+    int32_t retryAfterSeconds = 0;
+    std::string giftName;
+    int32_t giftNumber = 0;
+    std::string receivedGiftId;
+};
+CraftResult parseCraftGiftResult(const Json &result);
+std::string craftResultLabel(const CraftResult &r);
+// Selection helpers: toggle one candidate; craft needs >= 2 gifts
+// (tdesktop crafting consumes several; exact count is server-side,
+// so Telim only enforces the plural minimum and labels it).
+bool craftToggleSelected(std::vector<std::string> &selected,
+                         const std::string &receivedGiftId);
+bool craftSelectionValid(const std::vector<std::string> &selected);
+
+// ------------------------------------------------- on-chain purchase offers
+enum class OnChainOfferKind {
+    Pending, Settled, Accepted, Canceling, Declined, Canceled, Expired,
+    Unknown
+};
+struct OnChainOfferInfo {
+    bool known = false;
+    OnChainOfferKind kind = OnChainOfferKind::Unknown;
+    bool isBuyer = false;
+    std::string giftName;
+    int64_t gramAmount = 0;
+    int32_t feeBasisPoints = 0;
+    int32_t expirationDate = 0;
+    int64_t refundAmount = -1;
+    int64_t fineAmount = -1;
+    std::string offerAddress;
+};
+// Parse messageUpgradedGiftOnChainPurchaseOffer content (:6566).
+OnChainOfferInfo parseOnChainPurchaseOffer(const Json &content);
+std::string onChainOfferLabel(const OnChainOfferInfo &info);
 
 // ---------------------------------------------------------------- stickers
 // Sticker format / type @type strings (td_api.tl:442-460).
@@ -329,6 +480,8 @@ struct StoryDraftBoxState {
     int privacyIdx = 0;  // 0 Everyone, 1 Contacts, 2 Close friends, 3 Selected
     bool deleteConfirm = false;
     std::string notice;  // honest mock-mode / error note
+    std::string draftsPath;  // per-account JSON file ("" = in-memory)
+    bool loadedFromDisk = false;
 };
 
 struct StoryPrivacyBoxState {
@@ -364,6 +517,29 @@ struct StarGiftBoxState {
     bool payForUpgrade = false;
     std::string notice;
     bool catalogueLoaded = false;  // mock catalogue seeded, not live
+    // Tail B modes: 0 send, 1 auction, 2 crafting, 3 on-chain/resale.
+    int mode = 0;
+    // Auction.
+    char auctionIdBuf[128] = {};
+    GiftAuctionInfo auction;
+    bool auctionLoaded = false;
+    char bidBuf[32] = {};
+    bool bidConfirm = false;  // explicit Stars-spend confirm step
+    int64_t auctionPendingExtra = 0;
+    int64_t bidPendingExtra = 0;
+    // Crafting.
+    std::vector<ReceivedGiftInfo> craftCandidates;
+    std::vector<std::string> craftSelected;
+    std::string craftNextOffset;
+    bool craftLoaded = false;
+    bool craftConfirm = false;
+    CraftResult craftResult;
+    bool craftResultKnown = false;
+    int64_t craftPendingExtra = 0;
+    int64_t craftListPendingExtra = 0;
+    // On-chain / resale display (no TON signing or sending here).
+    ReceivedGiftInfo onChainGift;
+    OnChainOfferInfo onChainOffer;
 };
 
 struct StickerCreatorBoxState {
@@ -405,6 +581,10 @@ void seedMockReactionsSettings(ReactionsSettingsBoxState &st);
 void seedMockStarGifts(StarGiftBoxState &st);
 void seedMockStickerCreator(StickerCreatorBoxState &st);
 void seedMockFutureOwner(FutureOwnerBoxState &st);
+
+// Route a TDLib frame into the star-gift box (auction state, bid
+// ok/error, crafting list/result). Returns true when consumed.
+bool applyStarGiftResponse(StarGiftBoxState &st, const Json &frame);
 
 // Draw every open Boxes-C dialog. `api` may be null in mock mode.
 // Returns true when any box was closed this frame.

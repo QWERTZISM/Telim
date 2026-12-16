@@ -69,6 +69,8 @@ enum class MenuAction {
                             // the message is already pinned)
     kReportMessage = 25,    // report one message (boxes-A report box)
     kTranslate = 26,  // translate one message (translate box, Boxes B)
+    kUnpinAllMessages = 27,  // unpin all (boxes tail-A, pinned msg menu)
+    kReportPhoto = 28,       // report chat photo (boxes tail-A, chat menu)
 };
 
 struct MenuItem {

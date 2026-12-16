@@ -8,6 +8,8 @@
 #include <cstring>
 #include <ctime>
 
+#include <cui/cui_app.h>
+
 #include "data/profile.h"
 #include "ui/info_stats.h"
 
@@ -86,6 +88,16 @@ void openPane(InfoState &state, Pane pane, int64_t chatId, int64_t userId,
     state.pollPage = 0;
     state.undoToast.clear();
     state.undoRequestUserId = 0;
+    state.gifts.clear();
+    state.giftCollections.clear();
+    state.giftsTotal = 0;
+    state.giftsNextOffset.clear();
+    state.giftsCollectionId = 0;
+    state.giftsRequested = false;
+    state.giftCollectionsRequested = false;
+    state.giftsPendingExtra = 0;
+    state.giftCollectionsPendingExtra = 0;
+    state.giftsNotice.clear();
     state.statsRequested = false;
     state.membersRequested = false;
     state.requestsRequested = false;
@@ -233,22 +245,189 @@ void drawStoriesDialog(cui_ctx *ui, InfoState &state, Session &session,
 }
 
 // ---------------------------------------------------------------- gifts
+bool applyInfoGiftsResponse(InfoState &state, const Json &frame) {
+    const Json *extra = frame.find("@extra");
+    int64_t ex = extra ? extra->asInt() : 0;
+    auto frameError = [&frame]() {
+        const Json *m = frame.find("message");
+        return m ? m->asString() : std::string("Unknown error");
+    };
+    if (state.giftsPendingExtra != 0 && ex == state.giftsPendingExtra) {
+        state.giftsPendingExtra = 0;
+        if (frame.tdType() == "receivedGifts") {
+            boxes_c::ReceivedGiftsPage page =
+                boxes_c::parseReceivedGifts(frame);
+            // Paging: append when this was a next_offset page.
+            for (auto &g : page.gifts) state.gifts.push_back(g);
+            state.giftsTotal = page.totalCount;
+            state.giftsNextOffset = page.nextOffset;
+            state.giftsNotice.clear();
+        } else if (frame.tdType() == "error") {
+            state.giftsNotice = "Could not load gifts: " + frameError();
+        }
+        return true;
+    }
+    if (state.giftCollectionsPendingExtra != 0 &&
+        ex == state.giftCollectionsPendingExtra) {
+        state.giftCollectionsPendingExtra = 0;
+        if (frame.tdType() == "giftCollections") {
+            state.giftCollections =
+                boxes_c::parseGiftCollections(frame);
+        } else if (frame.tdType() == "error") {
+            state.giftsNotice =
+                "Could not load gift collections: " + frameError();
+        }
+        return true;
+    }
+    return false;
+}
+
+void seedMockInfoGifts(InfoState &state) {
+    state.gifts.clear();
+    boxes_c::ReceivedGiftInfo a;
+    a.receivedGiftId = "mock-saved-1";
+    a.title = "Plush Bear";
+    a.name = "PlushBear-100";
+    a.number = 100;
+    a.isUpgraded = true;
+    a.isSaved = true;
+    a.isPinned = true;
+    a.collectionIds = {1};
+    boxes_c::ReceivedGiftInfo b;
+    b.receivedGiftId = "mock-saved-2";
+    b.title = "Diamond Ring";
+    b.name = "DiamondRing-7";
+    b.number = 7;
+    b.isUpgraded = true;
+    b.isSaved = true;
+    b.usesOnChainResale = true;
+    b.hasResale = true;
+    b.resaleGramCentCount = 1250;
+    b.resaleGramOnly = true;
+    b.collectionIds = {1, 2};
+    boxes_c::ReceivedGiftInfo c;
+    c.receivedGiftId = "mock-saved-3";
+    c.title = "Birthday Cake";
+    c.giftId = 104;
+    c.isSaved = true;
+    c.sellStarCount = 200;
+    state.gifts = {a, b, c};
+    state.giftsTotal = 3;
+    state.giftsNextOffset.clear();
+    state.giftCollections = {{1, "Favourites", 2}, {2, "Rare", 1}};
+    state.giftsRequested = true;
+    state.giftCollectionsRequested = true;
+    state.giftsNotice = "Mock saved gifts — nothing was fetched.";
+}
+
+namespace {
+// Owner sender for getReceivedGifts/getGiftCollections: an explicit
+// user id wins; a negative chat id is a supergroup/channel chat,
+// a positive private-chat id IS the user id in TDLib.
+Json giftOwnerSender(const InfoState &state) {
+    Json owner = Json::makeObj();
+    if (state.userId != 0) {
+        owner.set("@type", Json::makeStr("messageSenderUser"));
+        owner.set("user_id", Json::makeInt(state.userId));
+    } else if (state.chatId < 0) {
+        owner.set("@type", Json::makeStr("messageSenderChat"));
+        owner.set("chat_id", Json::makeInt(state.chatId));
+    } else {
+        owner.set("@type", Json::makeStr("messageSenderUser"));
+        owner.set("user_id", Json::makeInt(state.chatId));
+    }
+    return owner;
+}
+}  // namespace
+
 void drawGiftsDialog(cui_ctx *ui, InfoState &state, Session &session,
                      ApiWrap &api, bool mock) {
-    (void)state;
     (void)session;
-    (void)api;
-    (void)mock;
     cui_heading(ui, "Gifts", 2);
-    // Honest empty state: saved star gifts / gift collections have NO
-    // TDLib function in 1.8.71 (only getStarGiftPaymentOptions exists).
-    // The pane is built (grid + collections chrome) but shows the
-    // empty state until the gifts track lands (P3).
-    cui_empty_opts eo{};
-    eo.description =
-        "No gifts to show. Saved star gifts have no TDLib function in "
-        "1.8.71 (TODO(P3) — gift collections are a custom track).";
-    (void)cui_empty_state_ex(ui, "No gifts yet", &eo);
+    if (mock && !state.giftsRequested) seedMockInfoGifts(state);
+    if (!mock && !state.giftCollectionsRequested) {
+        state.giftCollectionsRequested = true;
+        state.giftCollectionsPendingExtra =
+            api.gifts().getGiftCollections(giftOwnerSender(state));
+    }
+    if (!mock && !state.giftsRequested) {
+        state.giftsRequested = true;
+        // exclude_unsaved=true: saved star gifts only.
+        state.giftsPendingExtra = api.gifts().getReceivedGifts(
+            giftOwnerSender(state), state.giftsCollectionId,
+            /*excludeUnsaved=*/true, "", 50);
+    }
+    if (!state.giftCollections.empty()) {
+        cui_label(ui, "Collections");
+        std::string all = (state.giftsCollectionId == 0 ? "> " : "") +
+                          std::string("All saved gifts");
+        if (actionRow(ui, all.c_str(), false) &&
+            state.giftsCollectionId != 0) {
+            state.giftsCollectionId = 0;
+            state.gifts.clear();
+            state.giftsRequested = false;
+        }
+        for (const boxes_c::GiftCollectionInfo &col :
+             state.giftCollections) {
+            std::string row =
+                (state.giftsCollectionId == col.id ? "> " : "") +
+                col.name + " (" + std::to_string(col.giftCount) + ")";
+            if (actionRow(ui, row.c_str(), false) &&
+                state.giftsCollectionId != col.id) {
+                state.giftsCollectionId = col.id;
+                state.gifts.clear();
+                state.giftsRequested = false;
+                if (mock) {
+                    seedMockInfoGifts(state);
+                    state.giftsCollectionId = col.id;
+                    std::vector<boxes_c::ReceivedGiftInfo> filtered;
+                    for (const auto &g : state.gifts)
+                        for (int32_t id : g.collectionIds)
+                            if (id == col.id) filtered.push_back(g);
+                    state.gifts = filtered;
+                }
+            }
+        }
+        cui_separator(ui);
+    }
+    if (state.gifts.empty()) {
+        cui_empty_opts eo{};
+        eo.description =
+            state.giftsPendingExtra != 0
+                ? "Loading saved gifts (getReceivedGifts)…"
+                : "No saved gifts. Saved star gifts arrive from "
+                  "getReceivedGifts when live.";
+        (void)cui_empty_state_ex(ui, "No gifts yet", &eo);
+    } else {
+        cui_label(ui, ("Saved gifts (" +
+                       std::to_string(state.gifts.size()) + " of " +
+                       std::to_string(state.giftsTotal) + ")")
+                          .c_str());
+        for (const boxes_c::ReceivedGiftInfo &g : state.gifts) {
+            std::string row = g.title;
+            if (g.number > 0) row += " #" + std::to_string(g.number);
+            if (g.isPinned) row += " (pinned)";
+            if (!g.isSaved) row += " (not saved)";
+            cui_text_ex(ui, row.c_str(), nullptr);
+            std::string sub = boxes_c::giftResaleLabel(g);
+            if (g.sellStarCount > 0)
+                sub = "Sellable for " +
+                      std::to_string(g.sellStarCount) + " Stars. " + sub;
+            note(ui, sub.c_str());
+        }
+        if (!state.giftsNextOffset.empty() &&
+            actionRow(ui, "Load more gifts", false)) {
+            if (mock) {
+                state.giftsNotice = "Mock: no more pages.";
+                state.giftsNextOffset.clear();
+            } else {
+                state.giftsPendingExtra = api.gifts().getReceivedGifts(
+                    giftOwnerSender(state), state.giftsCollectionId,
+                    /*excludeUnsaved=*/true, state.giftsNextOffset, 50);
+            }
+        }
+    }
+    if (!state.giftsNotice.empty()) note(ui, state.giftsNotice.c_str());
     note(ui, "StarRef / boosts / earnings entry points live on the "
              "Statistics pane (getChatBoosts, getChatRevenueStatistics).");
 }
@@ -451,6 +630,30 @@ void drawCommonGroupsDialog(cui_ctx *ui, InfoState &state, Session &session,
     if (!any)
         note(ui, "No groups in common. The list arrives from "
                  "getGroupsInCommon when live.");
+    // Suggest a profile photo for this user (suggestUserProfilePhoto
+    // :16358). There is no suggestChatPhoto in 1.8.71, so this entry
+    // exists only on a user profile, never for a group/channel photo.
+    if (state.userId != 0) {
+        cui_separator(ui);
+        if (actionRow(ui, "Suggest profile photo", false)) {
+            cui_file_dialog_opts fopts{};
+            fopts.kind = CUI_FILE_OPEN;
+            fopts.title = "Choose a photo to suggest";
+            fopts.filter_name = "Images";
+            fopts.filter = "png;jpg;jpeg";
+            char picked[512] = "";
+            if (cui_app_file_dialog(nullptr, &fopts, picked,
+                                    sizeof picked)) {
+                if (mock)
+                    note(ui, "Mock mode: photo not suggested.");
+                else
+                    (void)api.info().suggestUserProfilePhoto(
+                        state.userId, picked);
+            }
+        }
+        note(ui, "The user can accept the suggested photo for their "
+                 "profile (suggestUserProfilePhoto).");
+    }
 }
 
 // ---------------------------------------------------------------- similar

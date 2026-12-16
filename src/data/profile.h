@@ -11,27 +11,28 @@
 // a function as unverified and the grep came back empty, the gap is
 // recorded with an explicit TODO(P2/P3) marker — never faked:
 //
-//   * Saved star gifts / gift collections: NO getSavedStarGifts /
-//     getStarGiftCollections / create|update|deleteStarGiftCollection
-//     in td_api.tl 1.8.71 (only getStarGiftPaymentOptions exists).
-//     TODO(P3): the gifts pane shows an honest empty state until a
-//     TDLib version exposes them.
-//   * Top peers: NO toggleTopPeers / getTopPeers function at all.
-//     TODO(P3): the "Suggest frequent contacts" row is disabled with
-//     an honest note.
+//   * Saved star gifts / gift collections: getSavedStarGifts does
+//     not exist, but getReceivedGifts (:17391, exclude_unsaved for
+//     saved-only) + getGiftCollections (:17463) DO — tail B wires
+//     the gifts pane to them (the old "no function" note was wrong).
+//   * Top peers: NO toggleTopPeers / getTopPeers, but getTopChats
+//     (:13100) / removeTopChat (:13105) exist for the frequent-chats
+//     list. There is no enable/disable toggle, so the settings row
+//     stays disabled with that corrected note (TODO(P3) toggle).
 //   * News interests: NO news* function at all. TODO(P3): custom
 //     MTProto; the news settings screen is a deferred placeholder.
-//   * Ringtones: NO ringtone function; notification sounds are int64
-//     sound ids with no management API. TODO(P3): tone rows show
-//     "Default" and are disabled with an honest note.
+//   * Ringtones: getSavedNotificationSounds etc. exist
+//     (:15393-15404); notificationSound.sound:file (:10004) is the
+//     preview source (downloadFile + audio engine, tail B).
 //   * renameLoginPasskey: absent (getLoginPasskeys / addLoginPasskey /
 //     removeLoginPasskey / getAuthenticationPasskeyParameters exist).
 //     TODO(P3): rename is offered as remove + re-add, not faked.
 //   * getBusinessAccount: absent; business info arrives inside
 //     userFullInfo.business_info. getBusinessChatLinks /
 //     setBusiness* exist and are used.
-//   * suggestChatPhoto: absent (only suggestUserProfilePhoto exists).
-//     TODO(P3): suggesting a photo for a chat is disabled.
+//   * suggestChatPhoto: absent; suggestUserProfilePhoto (:16358)
+//     exists and is wired on the user-profile pane only. Suggesting
+//     a group/channel chat photo stays disabled (TODO(P3)).
 //   * Contact-signup-silent: no function and no documented option.
 //     TODO(P3): the "Contact joined Telegram" toggle is disabled.
 //   * setChatMainProfileTab does NOT exist; the real names are

@@ -1095,6 +1095,76 @@ int64_t GiftsManager::getGiftCollections(const Json &ownerId) {
     return td_.send(r);
 }
 
+int64_t GiftsManager::getReceivedGifts(const Json &ownerId,
+                                       int32_t collectionId,
+                                       bool excludeUnsaved,
+                                       const std::string &offset,
+                                       int32_t limit) {
+    Json r = req("getReceivedGifts");
+    r.set("business_connection_id", Json::makeStr(""));
+    r.set("owner_id", ownerId);
+    r.set("collection_id", Json::makeInt(collectionId));
+    r.set("exclude_unsaved", Json::makeBool(excludeUnsaved));
+    r.set("exclude_saved", Json::makeBool(false));
+    r.set("exclude_unlimited", Json::makeBool(false));
+    r.set("exclude_upgradable", Json::makeBool(false));
+    r.set("exclude_non_upgradable", Json::makeBool(false));
+    r.set("exclude_upgraded", Json::makeBool(false));
+    r.set("exclude_without_colors", Json::makeBool(false));
+    r.set("exclude_hosted", Json::makeBool(false));
+    r.set("sort_by_price", Json::makeBool(false));
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::getGiftAuctionState(const std::string &auctionId) {
+    Json r = req("getGiftAuctionState");
+    r.set("auction_id", Json::makeStr(auctionId));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::placeGiftAuctionBid(int64_t giftId, int64_t starCount,
+                                          int64_t userId,
+                                          const std::string &text,
+                                          bool isPrivate) {
+    Json r = req("placeGiftAuctionBid");
+    r.set("gift_id", Json::makeInt(giftId));
+    r.set("star_count", Json::makeInt(starCount));
+    r.set("user_id", Json::makeInt(userId));
+    r.set("text", formattedText(text));
+    r.set("is_private", Json::makeBool(isPrivate));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::increaseGiftAuctionBid(int64_t giftId,
+                                             int64_t starCount) {
+    Json r = req("increaseGiftAuctionBid");
+    r.set("gift_id", Json::makeInt(giftId));
+    r.set("star_count", Json::makeInt(starCount));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::getGiftsForCrafting(int64_t regularGiftId,
+                                          const std::string &offset,
+                                          int32_t limit) {
+    Json r = req("getGiftsForCrafting");
+    r.set("regular_gift_id", Json::makeInt(regularGiftId));
+    r.set("offset", Json::makeStr(offset));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t GiftsManager::craftGift(
+    const std::vector<std::string> &receivedGiftIds) {
+    Json r = req("craftGift");
+    Json ids = Json::makeArr();
+    for (const std::string &id : receivedGiftIds)
+        ids.push(Json::makeStr(id));
+    r.set("received_gift_ids", ids);
+    return td_.send(r);
+}
+
 // ---------------------------------------------------------------- ownership
 // tdesktop boxes/select_future_owner_box.cpp — Boxes C.
 
@@ -1346,6 +1416,18 @@ int64_t InfoManager::setProfilePhoto(const std::string &localPath,
     return td_.send(buildSetProfilePhotoRequest(localPath, isPublic));
 }
 
+int64_t InfoManager::suggestUserProfilePhoto(int64_t userId,
+                                             const std::string &localPath) {
+    Json photo = req("inputChatPhotoStatic");
+    Json file = req("inputFileLocal");
+    file.set("path", Json::makeStr(localPath));
+    photo.set("photo", file);
+    Json r = req("suggestUserProfilePhoto");
+    r.set("user_id", Json::makeInt(userId));
+    r.set("photo", photo);
+    return td_.send(r);
+}
+
 int64_t InfoManager::setChatMemberStatus(int64_t chatId, const Json &memberId,
                                          const Json &status) {
     Json r = req("setChatMemberStatus");
@@ -1529,6 +1611,15 @@ NotificationSoundInfo parseNotificationSound(const Json &sound) {
     if (const Json *v = sound.find("date")) info.date = (int32_t)v->asInt();
     if (const Json *v = sound.find("title")) info.title = v->asString();
     if (const Json *v = sound.find("data")) info.data = v->asString();
+    if (const Json *f = sound.find("sound")) {
+        if (const Json *v = f->find("id")) info.fileId = (int32_t)v->asInt();
+        if (const Json *local = f->find("local")) {
+            if (const Json *v = local->find("path"))
+                info.localPath = v->asString();
+            if (const Json *v = local->find("is_downloading_completed"))
+                info.downloadComplete = v->asBool();
+        }
+    }
     return info;
 }
 
@@ -1692,6 +1783,42 @@ int64_t UsernameManager::checkBotUsername(const std::string &username,
     Json r = req("checkBotUsername");
     r.set("username", Json::makeStr(username));
     r.set("is_secondary", Json::makeBool(isSecondary));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::toggleUsernameIsActive(const std::string &username,
+                                                bool isActive) {
+    Json r = req("toggleUsernameIsActive");
+    r.set("username", Json::makeStr(username));
+    r.set("is_active", Json::makeBool(isActive));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::reorderActiveUsernames(
+    const std::vector<std::string> &usernames) {
+    Json r = req("reorderActiveUsernames");
+    Json arr = Json::makeArr();
+    for (const std::string &u : usernames) arr.push(Json::makeStr(u));
+    r.set("usernames", arr);
+    return td_.send(r);
+}
+
+int64_t UsernameManager::toggleSupergroupUsernameIsActive(
+    int64_t supergroupId, const std::string &username, bool isActive) {
+    Json r = req("toggleSupergroupUsernameIsActive");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    r.set("username", Json::makeStr(username));
+    r.set("is_active", Json::makeBool(isActive));
+    return td_.send(r);
+}
+
+int64_t UsernameManager::reorderSupergroupActiveUsernames(
+    int64_t supergroupId, const std::vector<std::string> &usernames) {
+    Json r = req("reorderSupergroupActiveUsernames");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    Json arr = Json::makeArr();
+    for (const std::string &u : usernames) arr.push(Json::makeStr(u));
+    r.set("usernames", arr);
     return td_.send(r);
 }
 
@@ -1959,6 +2086,22 @@ int64_t SettingsManager::setBusinessStartPage(const Json &startPage) {
 int64_t SettingsManager::getBusinessFeatures(const Json &source) {
     Json r = req("getBusinessFeatures");
     r.set("source", source);
+    return td_.send(r);
+}
+
+int64_t SettingsManager::getTopChats(const std::string &categoryType,
+                                     int32_t limit) {
+    Json r = req("getTopChats");
+    r.set("category", req(categoryType.c_str()));
+    r.set("limit", Json::makeInt(limit));
+    return td_.send(r);
+}
+
+int64_t SettingsManager::removeTopChat(const std::string &categoryType,
+                                       int64_t chatId) {
+    Json r = req("removeTopChat");
+    r.set("category", req(categoryType.c_str()));
+    r.set("chat_id", Json::makeInt(chatId));
     return td_.send(r);
 }
 

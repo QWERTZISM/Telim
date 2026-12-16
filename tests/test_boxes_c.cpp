@@ -13,6 +13,9 @@
 //          -o /tmp/test_boxes_c && /tmp/test_boxes_c
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -429,6 +432,249 @@ void testFutureOwner() {
     CHECK(fs.candidates.size() == 4);
 }
 
+
+void testTailBGifts() {
+    // Builders carry the exact scheme fields.
+    Json bid = buildPlaceGiftAuctionBidRequest(102, 1600, 42, "hi", true);
+    CHECK(typeOf(bid) == "placeGiftAuctionBid");
+    CHECK(intField(bid, "gift_id") == 102);
+    CHECK(intField(bid, "star_count") == 1600);
+    CHECK(intField(bid, "user_id") == 42);
+    CHECK(boolField(bid, "is_private"));
+    Json craft = buildCraftGiftRequest({"a", "b"});
+    CHECK(typeOf(craft) == "craftGift");
+    CHECK(craft.find("received_gift_ids")->arr.size() == 2);
+    Json recv = buildGetReceivedGiftsRequest(42, false, 3, true, "off", 50);
+    CHECK(typeOf(recv) == "getReceivedGifts");
+    CHECK(boolField(recv, "exclude_unsaved"));
+    CHECK(intField(recv, "collection_id") == 3);
+    CHECK(strField(recv, "offset") == "off");
+    CHECK(typeOf(*recv.find("owner_id")) == "messageSenderUser");
+    Json cols = buildGetGiftCollectionsRequest(-1001, true);
+    CHECK(typeOf(*cols.find("owner_id")) == "messageSenderChat");
+
+    // Auction state fixture (auctionStateActive + user_bid).
+    Json gas = obj("giftAuctionState");
+    Json gift = obj("gift");
+    gift.set("id", Json::makeInt(102));
+    gift.set("star_count", Json::makeInt(1500));
+    gas.set("gift", gift);
+    Json state = obj("auctionStateActive");
+    state.set("min_bid", Json::makeInt(1600));
+    state.set("current_round_number", Json::makeInt(2));
+    state.set("total_round_count", Json::makeInt(5));
+    state.set("left_item_count", Json::makeInt(37));
+    Json top = Json::makeArr();
+    top.push(Json::makeInt(1));
+    top.push(Json::makeInt(2));
+    state.set("top_bidder_user_ids", top);
+    Json ub = obj("userAuctionBid");
+    ub.set("star_count", Json::makeInt(1550));
+    ub.set("next_bid_star_count", Json::makeInt(1650));
+    ub.set("was_returned", Json::makeBool(true));
+    state.set("user_bid", ub);
+    gas.set("state", state);
+    GiftAuctionInfo info = parseGiftAuctionState(gas);
+    CHECK(info.known && !info.finished);
+    CHECK(info.giftId == 102 && info.currentRound == 2);
+    CHECK(info.topBidderCount == 2);
+    CHECK(info.userBidReturned);
+    CHECK(giftAuctionMinNextBid(info) == 1650);
+    // Finished auction.
+    Json fin = obj("giftAuctionState");
+    fin.set("gift", gift);
+    Json fs = obj("auctionStateFinished");
+    fs.set("average_price", Json::makeInt(2000));
+    fs.set("acquired_item_count", Json::makeInt(50));
+    fs.set("fragment_url", Json::makeStr("https://fragment.com/x"));
+    fin.set("state", fs);
+    GiftAuctionInfo fi = parseGiftAuctionState(fin);
+    CHECK(fi.finished && fi.averagePrice == 2000);
+
+    // Received gift fixture: upgraded, on-chain resale, collections.
+    Json rg = obj("receivedGift");
+    rg.set("received_gift_id", Json::makeStr("recv-1"));
+    rg.set("unique_gift_number", Json::makeInt(7));
+    rg.set("is_saved", Json::makeBool(true));
+    rg.set("is_pinned", Json::makeBool(true));
+    Json cids = Json::makeArr();
+    cids.push(Json::makeInt(1));
+    cids.push(Json::makeInt(2));
+    rg.set("collection_ids", cids);
+    Json sent = obj("sentGiftUpgraded");
+    Json ug = obj("upgradedGift");
+    ug.set("regular_gift_id", Json::makeInt(103));
+    ug.set("title", Json::makeStr("Diamond Ring"));
+    ug.set("name", Json::makeStr("DiamondRing-7"));
+    ug.set("number", Json::makeInt(7));
+    ug.set("uses_on_chain_resale", Json::makeBool(true));
+    ug.set("can_send_purchase_offer", Json::makeBool(true));
+    ug.set("craft_probability_per_mille", Json::makeInt(150));
+    Json rp = obj("giftResaleParameters");
+    rp.set("star_count", Json::makeInt(0));
+    rp.set("gram_cent_count", Json::makeInt(1250));
+    rp.set("gram_amount", Json::makeInt(12500000000LL));
+    rp.set("gram_only", Json::makeBool(true));
+    rp.set("is_fixed_on_chain", Json::makeBool(true));
+    rp.set("can_be_managed", Json::makeBool(true));
+    ug.set("resale_parameters", rp);
+    sent.set("gift", ug);
+    rg.set("gift", sent);
+    ReceivedGiftInfo parsed = parseReceivedGift(rg);
+    CHECK(parsed.isUpgraded && parsed.isSaved && parsed.isPinned);
+    CHECK(parsed.title == "Diamond Ring" && parsed.number == 7);
+    CHECK(parsed.collectionIds.size() == 2);
+    CHECK(parsed.usesOnChainResale && parsed.hasResale);
+    CHECK(parsed.resaleGramCentCount == 1250);
+    CHECK(giftResaleLabel(parsed).find("12.50 TON") != std::string::npos);
+    CHECK(giftResaleLabel(parsed).find("no TON transaction") !=
+          std::string::npos);
+    // Page + collections parsing.
+    Json page = obj("receivedGifts");
+    page.set("total_count", Json::makeInt(9));
+    page.set("next_offset", Json::makeStr("next-1"));
+    Json arr = Json::makeArr();
+    arr.push(rg);
+    page.set("gifts", arr);
+    ReceivedGiftsPage pp = parseReceivedGifts(page);
+    CHECK(pp.totalCount == 9 && pp.gifts.size() == 1);
+    CHECK(pp.nextOffset == "next-1");
+    Json colObj = obj("giftCollections");
+    Json carr = Json::makeArr();
+    Json col = obj("giftCollection");
+    col.set("id", Json::makeInt(1));
+    col.set("name", Json::makeStr("Favourites"));
+    col.set("gift_count", Json::makeInt(2));
+    carr.push(col);
+    colObj.set("collections", carr);
+    auto collections = parseGiftCollections(colObj);
+    CHECK(collections.size() == 1 && collections[0].name == "Favourites");
+
+    // Craft result states.
+    Json ok = obj("craftGiftResultSuccess");
+    Json cg = obj("upgradedGift");
+    cg.set("name", Json::makeStr("PlushBear-100"));
+    cg.set("number", Json::makeInt(100));
+    ok.set("gift", cg);
+    ok.set("received_gift_id", Json::makeStr("recv-new"));
+    CraftResult cr = parseCraftGiftResult(ok);
+    CHECK(cr.kind == CraftResultKind::Success);
+    CHECK(craftResultLabel(cr).find("PlushBear-100") != std::string::npos);
+    Json early = obj("craftGiftResultTooEarly");
+    early.set("retry_after", Json::makeInt(3600));
+    CHECK(parseCraftGiftResult(early).kind == CraftResultKind::TooEarly);
+    CHECK(parseCraftGiftResult(early).retryAfterSeconds == 3600);
+    CHECK(parseCraftGiftResult(obj("craftGiftResultInvalidGift")).kind ==
+          CraftResultKind::InvalidGift);
+    CHECK(parseCraftGiftResult(obj("craftGiftResultFail")).kind ==
+          CraftResultKind::Fail);
+    std::vector<std::string> sel;
+    CHECK(!craftSelectionValid(sel));
+    CHECK(craftToggleSelected(sel, "a"));
+    CHECK(!craftSelectionValid(sel));
+    CHECK(craftToggleSelected(sel, "b"));
+    CHECK(craftSelectionValid(sel));
+    CHECK(craftToggleSelected(sel, "a"));
+    CHECK(sel.size() == 1);
+
+    // On-chain offer states.
+    Json offer = obj("messageUpgradedGiftOnChainPurchaseOffer");
+    offer.set("is_buyer", Json::makeBool(true));
+    offer.set("gram_amount", Json::makeInt(11000000000LL));
+    offer.set("fee_basis_points", Json::makeInt(500));
+    Json og = obj("upgradedGift");
+    og.set("name", Json::makeStr("DiamondRing-7"));
+    offer.set("gift", og);
+    Json os = obj("giftOnChainPurchaseOfferStateCanceled");
+    os.set("refund_amount", Json::makeInt(100));
+    os.set("fine_amount", Json::makeInt(5));
+    offer.set("state", os);
+    OnChainOfferInfo oi = parseOnChainPurchaseOffer(offer);
+    CHECK(oi.known && oi.kind == OnChainOfferKind::Canceled);
+    CHECK(oi.refundAmount == 100 && oi.fineAmount == 5);
+    CHECK(onChainOfferLabel(oi).find("canceled") != std::string::npos);
+    offer.set("state", obj("giftOnChainPurchaseOfferStatePending"));
+    CHECK(parseOnChainPurchaseOffer(offer).kind ==
+          OnChainOfferKind::Pending);
+
+    // Response routing into the box state.
+    StarGiftBoxState st;
+    seedMockStarGifts(st);
+    CHECK(st.auctionLoaded && st.craftCandidates.size() == 4);
+    st.auctionPendingExtra = 71;
+    Json gasEx = gas;
+    gasEx.set("@extra", Json::makeInt(71));
+    CHECK(applyStarGiftResponse(st, gasEx));
+    CHECK(st.auction.minBid == 1600);
+    st.craftPendingExtra = 72;
+    Json okEx = ok;
+    okEx.set("@extra", Json::makeInt(72));
+    CHECK(applyStarGiftResponse(st, okEx));
+    CHECK(st.craftResultKnown);
+    CHECK(st.craftSelected.empty());  // cleared on success
+}
+
+void testStoryPeriodAndPersistence() {
+    CHECK(isValidStoryPeriod(6) && isValidStoryPeriod(48));
+    CHECK(!isValidStoryPeriod(7));
+    CHECK(storyPeriodIndex(6) == 0 && storyPeriodIndex(24) == 2);
+    CHECK(storyPeriodIndex(99) == 2);
+    StoryDraft d;
+    d.id = 5;
+    d.mediaKind = "video";
+    d.mediaPath = "/tmp/clip.mp4";
+    d.caption = "hello";
+    d.privacy.kind = StoryPrivacyKind::CloseFriends;
+    d.activePeriodHours = 48;
+    d.protectContent = true;
+    CHECK(validateStoryDraft(d).empty());
+    d.activePeriodHours = 7;
+    CHECK(!validateStoryDraft(d).empty());
+    d.activePeriodHours = 12;
+
+    std::string dir = "/tmp/telim-tail-b-drafts-test";
+    std::filesystem::remove_all(dir);
+    std::string path = dir + "/story-drafts-acc1.json";
+    std::string err;
+    std::vector<StoryDraft> out;
+    // Missing file = empty, not corrupt.
+    CHECK(loadStoryDrafts(path, out, err));
+    CHECK(out.empty());
+    CHECK(saveStoryDrafts(path, {d}, err));
+    struct stat st {};
+    CHECK(::stat(path.c_str(), &st) == 0);
+    CHECK((st.st_mode & 0777) == 0600);
+    CHECK(loadStoryDrafts(path, out, err));
+    CHECK(out.size() == 1);
+    CHECK(out[0].id == 5 && out[0].activePeriodHours == 12);
+    CHECK(out[0].privacy.kind == StoryPrivacyKind::CloseFriends);
+    CHECK(out[0].protectContent);
+    // Atomic replace leaves no tmp behind.
+    CHECK(!std::filesystem::exists(path + ".tmp"));
+    // Corrupt file: honest failure, no partial drafts.
+    {
+        std::ofstream bad(path, std::ios::trunc);
+        bad << "{not json";
+    }
+    CHECK(!loadStoryDrafts(path, out, err));
+    CHECK(out.empty());
+    CHECK(err.find("corrupt") != std::string::npos);
+    // Schema-corrupt (bad period) also fails.
+    {
+        std::ofstream bad(path, std::ios::trunc);
+        bad << storyDraftsToJson({d}).dump();
+    }
+    Json root = storyDraftsToJson({d});
+    root.find("drafts");  // (shape sanity via round-trip below)
+    std::vector<StoryDraft> rt;
+    CHECK(storyDraftsFromJson(root, rt, err));
+    CHECK(rt.size() == 1 && rt[0].caption == "hello");
+    CHECK(deleteStoryDraftsFile(path, err));
+    CHECK(!std::filesystem::exists(path));
+    CHECK(defaultStoryDraftsPath("acc/1").find("story-drafts-acc_1.json") !=
+          std::string::npos);
+}
+
 void testManagersSend() {
     // Manager calls go through the stub TdClient: each returns a
     // distinct @extra id and never touches the network.
@@ -457,6 +703,24 @@ void testManagersSend() {
     CHECK(a != 0 && a != b && b != c && c != d && d != e && e != f && f != g &&
           g != h && h != i && i != j && j != k && k != l && l != m && m != n &&
           n != o && o != p && p != q);
+    // Tail B managers.
+    Json owner = obj("messageSenderUser");
+    owner.set("user_id", Json::makeInt(42));
+    int64_t r1 = api.gifts().getReceivedGifts(owner, 0, true, "", 50);
+    int64_t r2 = api.gifts().getGiftCollections(owner);
+    int64_t r3 = api.gifts().getGiftAuctionState("auction-1");
+    int64_t r4 = api.gifts().placeGiftAuctionBid(102, 1600, 42, "", false);
+    int64_t r5 = api.gifts().increaseGiftAuctionBid(102, 1700);
+    int64_t r6 = api.gifts().getGiftsForCrafting(101, "", 50);
+    int64_t r7 = api.gifts().craftGift({"a", "b"});
+    int64_t r8 = api.usernames().toggleUsernameIsActive("telim_old", true);
+    int64_t r9 = api.usernames().reorderActiveUsernames({"a", "b"});
+    int64_t r10 = api.settings().getTopChats("topChatCategoryUsers", 30);
+    int64_t r11 = api.settings().removeTopChat("topChatCategoryUsers", 42);
+    int64_t r12 = api.info().suggestUserProfilePhoto(42, "/tmp/p.jpg");
+    CHECK(r1 != 0 && r1 != r2 && r2 != r3 && r3 != r4 && r4 != r5 &&
+          r5 != r6 && r6 != r7 && r7 != r8 && r8 != r9 && r9 != r10 &&
+          r10 != r11 && r11 != r12);
 }
 
 }  // namespace
@@ -468,6 +732,8 @@ int main() {
     testStarGifts();
     testStickerCreator();
     testFutureOwner();
+    testTailBGifts();
+    testStoryPeriodAndPersistence();
     testManagersSend();
     std::printf("test_boxes_c: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

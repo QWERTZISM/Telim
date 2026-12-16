@@ -236,8 +236,15 @@ WalletState mockWalletState() {
             .collectionAddress = "",
             .ownerAddress = "",
             .index = "",
-            .attributes = "",
+            .attributes = "Model: Mock; Backdrop: Generated",
+            // Mock file ids only: no such TDLib file exists and mock
+            // mode never downloads — the UI renders a generated,
+            // labelled placeholder for this collectible.
+            .imageFileId = 9001,
             .imageLocalPath = "",
+            .imageWidth = 512,
+            .imageHeight = 512,
+            .thumbnailFileId = 9002,
             .thumbnailLocalPath = "",
         },
         Collectible{

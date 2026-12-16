@@ -136,6 +136,12 @@ Menu chatContextMenu(const data::Chat &chat) {
                             true, false, "archive");
     archive.enabled = false;
     menu.items.push_back(archive);
+    // Report photo (boxes tail-A): only when TDLib says the chat can
+    // be reported and it has a photo (reportChatPhoto td_api.tl:17713
+    // requires chat.can_be_reported; full-photo id from PeerFull).
+    if (chat.canBeReported && chat.hasPhoto)
+        menu.items.push_back(item("Report photo", MenuAction::kReportPhoto,
+                                  CUI_ICON_FLAG, true, false, "flag"));
     // Secret chats (TDLib-only): closeSecretChat ends the encrypted
     // chat (td_api.tl:17132). Destructive: the chat and its messages
     // are gone on this device.
@@ -177,9 +183,14 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     // :11705; pin is pinChatMessage :15299, unpin unpinChatMessage
     // :15305). Previously the menu offered "Pin" only — the model
     // carried no per-message pinned state, so unpinning was deferred.
-    if (msg.isPinned)
+    if (msg.isPinned) {
         menu.items.push_back(item("Unpin message", MenuAction::kUnpinMessage,
                                   CUI_ICON_MAP_PIN, true, false, "pin"));
+        // Unpin all (boxes tail-A): unpinAllChatMessages, confirm box.
+        menu.items.push_back(item("Unpin all messages",
+                                  MenuAction::kUnpinAllMessages,
+                                  CUI_ICON_MAP_PIN, true, false, "unpin"));
+    }
     else
         menu.items.push_back(item("Pin message", MenuAction::kPinMessage,
                                   CUI_ICON_MAP_PIN, true, false, "pin"));
