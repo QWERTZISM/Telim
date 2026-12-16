@@ -1148,13 +1148,24 @@ int drawDeleteMessageBox(cui_ctx *ui, DeleteMessageState &state) {
     bool open = state.open;
     cui_dialog_opts do_{};
     do_.width = 380;
-    if (!cui_dialog_begin(ui, "Delete message?", &open, &do_)) {
+    const size_t count = state.messageIds.size() > 1 ? state.messageIds.size() : 1;
+    char title[48];
+    if (count > 1)
+        std::snprintf(title, sizeof title, "Delete %zu messages?", count);
+    else
+        std::snprintf(title, sizeof title, "%s", "Delete message?");
+    if (!cui_dialog_begin(ui, title, &open, &do_)) {
         state.open = false;
         return -1;
     }
     state.open = open;
     text(ui,
-         state.mine
+         count > 1
+             ? (state.revokeOffered
+                    ? "Delete these messages for everyone, or just for you?"
+                    : "Delete these messages for yourself? Deleting them "
+                      "for everyone is not available here.")
+         : state.mine
              ? "Delete this message for everyone, or just for you?"
              : "Delete this message for yourself? Only the chat admins "
                "can delete it for everyone.",

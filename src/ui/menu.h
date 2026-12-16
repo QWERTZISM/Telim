@@ -88,6 +88,9 @@ enum class MenuAction {
     kDeleteForEveryone = 34, // owner: delete the group/channel (confirm)
     kMovePinnedUp = 35,      // pinned order: one place up (setPinnedChats)
     kMovePinnedDown = 36,    // pinned order: one place down
+    // History batch 2.
+    kCopyLink = 37,          // getMessageLink (supergroups / channels)
+    kSelect = 38,            // enter multi-select with this message
 };
 
 // What the chat menu may offer for one chat, from its type and the
@@ -169,6 +172,10 @@ Menu chatContextMenu(const data::Chat &chat);  // ctx = {} (no move rows)
 // chat type — admin rules for deleting others' messages are NOT modelled
 // here, see the comment on the item), React.
 Menu messageContextMenu(const data::Message &msg, bool mine);
+// Batch 2: the same menu plus "Select" (multi-select mode) and, when
+// `canCopyLink` (supergroup / channel), "Copy message link".
+Menu messageContextMenu(const data::Message &msg, bool mine,
+                        bool canCopyLink);
 
 // Mute submenu (menu/menu_mute.cpp:323-371): mute-forever toggle, preset
 // durations (default 8 hours, kMuteDurSecondsDefault = 8 * 3600), and a
@@ -216,5 +223,9 @@ int drawMenu(cui_ctx *ui, const char *id, const Menu &menu);
 // (cui_get_rect) against the mouse and opens this popover on
 // right-click instead. Call once per frame, same id as the open call.
 int drawPopoverMenu(cui_ctx *ui, const char *id, const Menu &menu);
+// Batch 2: a context menu that opens at the pointer on right click over
+// the previous component (cui_context_menu_begin). Returns the chosen
+// MenuAction or 0.
+int drawContextMenu(cui_ctx *ui, const char *id, const Menu &menu);
 
 }  // namespace telim::menu

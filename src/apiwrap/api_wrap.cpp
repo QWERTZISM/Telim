@@ -632,6 +632,27 @@ int64_t ApiWrap::requestHistory(int64_t chatId, int64_t fromMessageId,
     return extra;
 }
 
+int64_t ApiWrap::requestHistoryPage(int64_t chatId, int64_t fromMessageId,
+                                    int32_t offset, int32_t limit,
+                                    int direction) {
+    Json req = obj("getChatHistory");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    req.set("offset", Json::makeInt(offset));
+    req.set("limit", Json::makeInt(limit));
+    req.set("only_local", Json::makeBool(false));
+    int64_t extra = td_.send(req);
+    pending_[extra] = "historypage:" + std::to_string(direction) + ":" +
+                      std::to_string(chatId);
+    return extra;
+}
+
+ApiWrap::MessageLinkResult ApiWrap::takeMessageLink() {
+    MessageLinkResult r = messageLinkResult_;
+    messageLinkResult_ = MessageLinkResult{};
+    return r;
+}
+
 int64_t ApiWrap::requestMessage(int64_t chatId, int64_t messageId) {
     Json req = obj("getMessage");
     req.set("chat_id", Json::makeInt(chatId));
@@ -1116,6 +1137,14 @@ int64_t ApiWrap::sendChatAction(int64_t chatId, const std::string &actionType,
 
 int64_t ApiWrap::setChatDraftMessage(int64_t chatId, const std::string &text,
                                      int64_t replyToMessageId) {
+    if (text.empty() && replyToMessageId == 0) {
+        // Empty composer: clear the cloud draft (draft_message null).
+        Json req = obj("setChatDraftMessage");
+        req.set("chat_id", Json::makeInt(chatId));
+        req.set("topic_id", messageTopic(0));
+        req.set("draft_message", Json());
+        return td_.send(req);
+    }
     Json preview = obj("linkPreviewOptions");
     preview.set("is_disabled", Json::makeBool(true));
     preview.set("url", Json::makeStr(""));
@@ -1311,6 +1340,31 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
                         msg ? msg->asString() : "Request failed";
                 }
                 chatActionExtras_.erase(cit);
+            }
+        }
+
+        // Batch 2: getMessageLink answers for "Copy message link".
+        if (ex != 0 && messageLinkExtras_.count(ex) &&
+            (t == "messageLink" || t == "error")) {
+            messageLinkExtras_.erase(ex);
+            messageLinkResult_.ready = true;
+            messageLinkResult_.ok = t == "messageLink";
+            const Json *v = u.find(t == "messageLink" ? "link" : "message");
+            messageLinkResult_.link = v ? v->asString() : std::string();
+            continue;
+        }
+        // Batch 2: a failed history page still settles (an empty merge
+        // bumps the page serial, so the view can ask again later).
+        if (t == "error") {
+            auto hit = pending_.find(ex);
+            if (hit != pending_.end() &&
+                hit->second.rfind("historypage:", 0) == 0) {
+                std::string tag = hit->second;
+                pending_.erase(hit);
+                size_t c2 = tag.find(':', 12);
+                int64_t chatId = std::stoll(tag.substr(c2 + 1));
+                if (data::Chat *c = session_.chat(chatId)) c->historyPageSerial++;
+                continue;
             }
         }
 
@@ -1530,6 +1584,16 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
                 if (tag.rfind("history:", 0) == 0) {
                     int64_t chatId = std::stoll(tag.substr(8));
                     if (arr) session_.applyHistoryPage(chatId, *arr);
+                } else if (tag.rfind("historypage:", 0) == 0) {
+                    int dir = tag[12] - '0';
+                    int64_t chatId = std::stoll(tag.substr(14));
+                    using Dir = data::Session::HistoryDir;
+                    Dir d = dir == 0   ? Dir::Older
+                            : dir == 1 ? Dir::Newer
+                            : dir == 2 ? Dir::Around
+                                       : Dir::Latest;
+                    session_.mergeHistoryPage(
+                        chatId, arr ? *arr : Json::makeArr(), d);
                 } else if (tag.rfind("album:", 0) == 0) {
                     int64_t albumId = std::stoll(tag.substr(6));
                     auto ait = albums_.find(albumId);

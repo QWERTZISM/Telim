@@ -46,6 +46,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,7 @@
 #include "json.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
+#include "ui/history_list.h"
 
 namespace telim::history {
 
@@ -161,6 +163,41 @@ struct HistoryState {
     // and must not run per frame. Unset = no thumbnails drawn.
     std::function<cui_texture(cui_ctx *ui, const data::Message &m)>
         mediaThumbnailFor;
+    // ---- batch 2: virtualised list, jump, selection, typing, drafts
+    // The message list is a Telim-owned widget (ui/history_view.cpp):
+    // one canvas, rows measured on demand, only visible rows (+400 px
+    // overscan) laid out and drawn. `view` holds its per-chat caches.
+    struct View {
+        int64_t chatId = 0;
+        history_list::VirtualList list;
+        history_list::ScrollAnchor anchor;  // re-resolved every frame
+        float scrollTop = 0;
+        float lastWidth = 0;
+        float viewport = 0;
+        int olderSerial = -1;   // page serial an older request waits on
+        int newerSerial = -1;   // page serial a newer request waits on
+        double olderAt = 0, newerAt = 0;  // request clocks (timeouts)
+        int64_t unreadBarAfter = -1;  // first unread message at open (0 = none)
+        int64_t seenNewestId = 0;     // newest message id shown so far
+        bool draggingThumb = false;
+        float dragOffset = 0;
+        int64_t menuMessageId = 0;  // message under the last right click
+        int menuFrames = 0;         // frames since the menu opened
+        // Per-row layout cache (row key -> layout); opaque, owned by
+        // history_view.cpp.
+        std::shared_ptr<void> cache;
+        // Rows drawn this frame (first..last row indices) — tests and
+        // the debug overlay read these to prove virtualisation.
+        int drawnFirst = 0, drawnLast = -1;
+    } view;
+    // First unread message of the chat being opened, captured by the
+    // caller BEFORE it marks the chat read (the view reads it once).
+    int64_t openUnreadChatId = 0;
+    int64_t openUnreadAfter = 0;
+    history_list::JumpState jump;
+    history_list::Selection selection;
+    history_list::TypingThrottle typing;
+    history_list::DraftSync draftSync;
     // Pre-edit draft (profiles tranche polish): the composer's draft
     // before an edit started. While editing, typing must NOT clobber
     // the Session Local draft (saveDraftFromState is skipped), so
@@ -234,6 +271,28 @@ struct HistoryAction {
     std::string stickerEmoji;
     bool savedGifChosen = false;
     int32_t savedGifFileId = 0;
+    // ---- batch 2
+    // A history page to fetch (live: ApiWrap::requestHistoryPage; mock:
+    // main.cpp serves it from the mock archive). pageDirection: -1 none,
+    // 0 older, 1 newer, 2 around a message, 3 latest (jump to bottom
+    // when the window is detached from the newest message).
+    int pageDirection = -1;
+    history_list::PageRequest page;
+    // Multi-select toolbar: forward / delete the selected messages.
+    std::vector<int64_t> bulkForwardIds;
+    std::vector<int64_t> bulkDeleteIds;
+    bool bulkDeleteRevokeAllowed = false;
+    // Reaction chip under a bubble clicked: toggle this emoji.
+    int64_t reactionMessageId = 0;
+    std::string reactionEmoji;
+    // sendChatAction to issue ("chatActionTyping" / "chatActionCancel").
+    std::string chatAction;
+    int64_t chatActionChatId = 0;
+    // Cloud draft to save (setChatDraftMessage), debounced.
+    history_list::DraftSave cloudDraft;
+    // Edit of a media message: the composer text is the new caption
+    // (editMessageCaption) instead of the message text.
+    bool sendIsCaptionEdit = false;
 };
 
 // Draw the message list + composer for one chat: pinned-message bar at

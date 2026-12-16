@@ -284,6 +284,25 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     return menu;
 }
 
+Menu messageContextMenu(const data::Message &msg, bool mine,
+                        bool canCopyLink) {
+    Menu menu = messageContextMenu(msg, mine);
+    // Insert after "Copy text": Copy message link, then Select.
+    size_t at = 0;
+    for (size_t i = 0; i < menu.items.size(); i++)
+        if (menu.items[i].action == static_cast<int>(MenuAction::kCopy))
+            at = i + 1;
+    std::vector<MenuItem> extra;
+    if (canCopyLink)
+        extra.push_back(item("Copy message link", MenuAction::kCopyLink,
+                             CUI_ICON_LINK, true, false, nullptr));
+    extra.push_back(item("Select", MenuAction::kSelect, CUI_ICON_CIRCLE_CHECK,
+                         true, false, nullptr));
+    menu.items.insert(menu.items.begin() + (long)at, extra.begin(),
+                      extra.end());
+    return menu;
+}
+
 Menu muteDurationMenu(bool muted) {
     Menu menu;
     // menu.md §2.3: ToggleMuteForever flips mute on/off; the full menu
@@ -371,6 +390,16 @@ int drawPopoverMenu(cui_ctx *ui, const char *id, const Menu &menu) {
     if (cui_popover_begin(ui, id, &po)) {
         chosen = renderMenuItems(ui, menu);
         cui_popover_end(ui);
+    }
+    return chosen;
+}
+
+int drawContextMenu(cui_ctx *ui, const char *id, const Menu &menu) {
+    if (!ui || !id) return 0;
+    int chosen = 0;
+    if (cui_context_menu_begin(ui, id)) {
+        chosen = renderMenuItems(ui, menu);
+        cui_context_menu_end(ui);
     }
     return chosen;
 }
