@@ -1439,6 +1439,7 @@ struct PinPaint {
     char text[160];
     bool dark;
     bool hoverPin;
+    cui_texture pinTex;  // pack "pin" icon (0 = glyph fallback)
 };
 void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
     PinPaint *p = static_cast<PinPaint *>(user);
@@ -1454,7 +1455,14 @@ void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
     cui_rect pin{r.x + r.w - 48, r.y + 6, 40, 40};
     if (p->hoverPin)
         cui_draw_rect(ui, pin, CUI_CORNERS(10), rgb(fp.hover));
-    cui_draw_icon(ui, CUI_ICON_MAP_PIN, pin, 18, rgb(fp.secondary));
+    // The design's pin glyph comes from the icon pack; CUI has no pin
+    // icon, so the map pin is only the fallback.
+    if (p->pinTex)
+        cui_draw_image(ui, p->pinTex,
+                       cui_rect{pin.x + 11, pin.y + 11, 18, 18},
+                       cui_rect{0, 0, 1, 1}, CUI_CORNERS(0), rgb(fp.secondary));
+    else
+        cui_draw_icon(ui, CUI_ICON_MAP_PIN, pin, 18, rgb(fp.secondary));
 }
 }  // namespace
 
@@ -1473,6 +1481,7 @@ void drawPinnedStrip(cui_ctx *ui, HistoryState &state) {
     t = ellipsize(M, t, CUI_FONT_BODY, 13, maxW);
     std::snprintf(p.text, sizeof p.text, "%s", t.c_str());
     p.dark = telim::fluid_assets::dark_theme(ui);
+    p.pinTex = telim::fluid_assets::icon_texture(ui, "pin", p.dark);
     cui_vec2 mp = cui_mouse_pos(ui);
     cui_rect pin{prev.x + prev.w - 48, prev.y + 6, 40, 40};
     p.hoverPin = inRect(pin, mp.x, mp.y);

@@ -17,6 +17,7 @@
 #include "tdlib_client.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
+#include "ui/fluid/theme.h"
 #include "ui/fluid_assets.h"
 #include "ui/inline_bots.h"
 #include "ui/kit.h"
@@ -754,6 +755,14 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     crow.width = CUI_FILL;
     crow.gap = 8;
     crow.align = CUI_ALIGN_CENTER;
+    // Fluid: the composer floats on the chat background (no separate
+    // white/surface strip under it), inset from the list edges.
+    crow.bg = CUI_RGB(::fluid::fluid_palette(
+                          telim::fluid_assets::dark_theme(ui)).chat);
+    crow.pad_left = 16;
+    crow.pad_right = 16;
+    crow.pad_top = 6;
+    crow.pad_bottom = 12;
     cui_row_begin(ui, &crow);
     cui_button_opts abo{};
     abo.tooltip = "Attach files";
