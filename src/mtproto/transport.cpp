@@ -22,16 +22,19 @@ bool LoopbackTransport::recv(Bytes &envelope, std::string &error) {
 }
 
 bool liveTransportAvailable() {
-    // No socket transport exists yet (staged foundation only).
+    // Stage 2 socket transport + session layer exist and are
+    // loopback-tested, but no DC endpoint is configured and no
+    // auth decision (fresh MTProto login vs import) has been made,
+    // so nothing live is available to the UI yet.
     return false;
 }
 
 std::string foundationStatus() {
-    return "MTProto core foundation landed locally (TL serialisation, "
-           "AES-IGE/SHA/RSA_PAD crypto, auth-key exchange steps, "
-           "MTProto 2.0 framing — offline unit-tested), but the "
-           "socket transport/session is not live yet, so this is "
-           "still not available";
+    return "MTProto stage 2 landed locally (TL/crypto/auth/framing "
+           "foundation plus TCP intermediate/obfuscated2 transport, "
+           "session layer, access-hash cache — loopback "
+           "fake-server tested), but no DC endpoint or MTProto "
+           "login is configured, so this is still not live";
 }
 
 }  // namespace telim::mtproto
