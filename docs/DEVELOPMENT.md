@@ -55,6 +55,99 @@ specific screen at startup for screenshots, e.g.
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
 
+## History batch 2 — history core + Fluid message bubbles (17 Dec 2026)
+
+Branch `feature/history-core`, stacked on `feature/chat-list-actions`
+(PR #7). Implements roadmap batch 2 from the 16 Dec gap audit.
+
+**Message list (`src/ui/history_view.*`):** one Telim-owned canvas draws
+the whole history. Fluid bubbles: incoming on the left (avatar and
+sender name in groups), outgoing on the right in the outgoing blue,
+14 px radius with a 4 px sender corner, time and read ticks inside the
+bubble. Sender grouping, floating date pills, the "Unread messages"
+bar, reaction chips, album grid, voice waveform, document rows, bot
+inline keyboards and a failed/retry line. The message context menu
+opens at the pointer with the Fluid 220 px width.
+
+**History core (`src/ui/history_list.*`, pure logic):**
+
+- Variable-height `VirtualList` with prefix sums; only rows in the
+  viewport plus overscan are laid out and drawn. Measured heights are
+  kept per row key + layout signature (width, theme, UI scale, content).
+- Scroll anchors: the reading position survives older pages being
+  prepended, rows above being re-measured and width changes; the view
+  sticks to the bottom when the user is there.
+- Paging in both directions over a 3000-message window
+  (`Session::mergeHistoryPage`: older / newer / around / latest), with
+  `historyAtStart` / `historyAtEnd`.
+- Jump to message (pinned strip, reply quotes, search, calendar):
+  load-around when the target is outside the window, scroll, brief
+  highlight; a return stack brings you back after a reply-quote jump.
+- Multi-select (click, shift-ranges) with a toolbar that replaces the
+  composer: Copy, Forward, Delete (for everyone where allowed).
+- Typing action throttle and cloud-draft debounce (the cloud draft is
+  restored when there is no local one); caption edits use
+  `editMessageCaption`; "Copy message link" via `getMessageLink` in
+  supergroups and channels.
+- Row cache: rows and message views are rebuilt only when a window
+  fingerprint changes (ids/order, dates, senders, albums, reply targets,
+  text and caption edits, status, reactions, forwards, vector storage)
+  or the unread bar, the local day or the UI scale change — not every
+  frame. Reply targets resolve through an id map.
+- CUI redraws on input only, so the view requests frames while a jump,
+  a page request or a re-measure is still settling.
+
+**Mock:** the Weekend Club group has a 600-message archive served page
+by page. Dev hooks (mock mode only): `TELIM_DEBUG_HISTORY_CORE=select |
+jump | top` and `TELIM_DEBUG_THEME=light|dark`. `TELIM_WINDOW=WxH`
+works with `CUI_SCREENSHOT`; the batch 1 note that it was ignored under
+Xvfb came from capturing the root window (`import -window root`), which
+is always the Xvfb screen size.
+
+**Tests:** `tests/test_history_core.cpp` (CTest `history_core`, 2358
+checks): VirtualList math and a 100k-row range benchmark, anchors
+across prepends and re-measures, reveal/centre, pagination parameters,
+the jump state machine and highlight, selection ranges / prune / copy /
+revoke and link rules, typing throttle, cloud-draft debounce and restore
+order, text wrap, album grid, waveform decoding, Session page merges,
+ApiWrap routing of history pages and `getMessageLink`, the new menu
+entries, and the row cache (no rebuild across still frames, one rebuild
+per edit / status / reaction / caption / append / prepend / trim, none
+for download progress; the fingerprint of 3000 messages takes ~0.05 ms).
+All 44 CTest suites pass.
+
+**Verified in mock mode** under Xvfb with xdotool: the pinned-strip jump
+(`TELIM_DEBUG_HISTORY_CORE=jump`) and a reply-quote click land on the
+unloaded target with no further input; the message menu opens at the
+pointer at 220 px and flips to stay inside the window; sending a message
+adds it to the cached rows. Screenshots: light/dark at 1440×900 and
+1024×768. Compared with `fluid-light.png` / `fluid-dark.png`: history
+background, bubble colours and outgoing blue match; the composer now
+floats on the chat background with insets, and the pinned strip uses the
+pack's pin icon.
+
+**Known limits:**
+
+- "Delete for everyone" is a heuristic (`history_list::canRevoke`): the
+  model has no per-message rights, so instead of TDLib's
+  `getMessageProperties` it allows private and secret chats, never Saved
+  Messages, and in groups, channels and bots only the user's own
+  messages. A refusal from TDLib shows as a toast.
+- A reply to a message outside the loaded window shows a placeholder
+  quote ("Original message · Click to view"); clicking still jumps to it,
+  but the preview is not fetched (`getRepliedMessage` is not wired).
+- Emoji in reactions and text need a colour-emoji font on the system
+  (e.g. Noto Color Emoji); without one the common reactions fall back to
+  line icons and other emoji draw as plain glyphs or boxes.
+- Sending a message while scrolled up does not jump to the bottom yet.
+- The floating date pill can overlap the top bubble; the composer keeps
+  the word "Send" and the "..." send-options button (the Fluid icon
+  composer is batch 3).
+- **Live TDLib is untested:** TDLib is not built in the development
+  sandbox and the sandbox cannot reach Telegram, so live paging,
+  `getMessageLink`, cloud drafts, typing actions and caption edits are
+  covered by unit tests and mock mode only.
+
 ## Chat-list batch 1 — chat-list actions + Fluid list styling (16 Dec 2026)
 
 Branch `feature/chat-list-actions`. Implements roadmap batch 1 from the

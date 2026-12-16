@@ -55,6 +55,12 @@ an overlay panel and then a single pane on smaller windows.
 **Conversations**
 - Message history with date dividers, sender grouping, reply quotes,
   forwarded headers and edit marks
+- Smooth history that keeps your reading position while older messages
+  load, with an "Unread messages" marker when you open a chat
+- Jump to any message from the pinned bar, reply quotes, search or the
+  calendar, even when it is far back in the history, and jump back
+- Select several messages to copy, forward or delete them together
+- Albums shown as a photo grid, voice messages with waveforms
 - Multi-line composer with per-chat drafts, mentions, emoji, bot-command
   and hashtag autocomplete
 - Reply, edit, forward, copy, delete, pin and unpin, report and translate
@@ -185,7 +191,8 @@ your chats.
 - Right-click a chat for its actions: mute, mark read or unread, pin and
   reorder, archive, clear, delete or leave.
 - Right-click a message for reply, forward, copy, edit, pin, delete,
-  react, report and translate.
+  select, react, report and translate.
+- Click a reply quote to jump to the original message.
 - `Enter` sends, `Shift+Enter` adds a new line.
 - The rail's moon/sun button switches between light and dark; Settings
   sits at the bottom of the rail.
