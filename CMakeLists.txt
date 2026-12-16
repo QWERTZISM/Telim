@@ -92,7 +92,7 @@ target_link_libraries(telim PRIVATE ZLIB::ZLIB)
 
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
-               src/ui/dialogs.cpp
+               src/ui/dialogs.cpp src/ui/chat_actions.cpp
                src/ui/history.cpp
                src/ui/chat_helpers.cpp
                src/ui/completion.cpp
@@ -244,7 +244,7 @@ if(BUILD_TESTING)
     add_test(NAME login_shell COMMAND test_login_shell)
 
     add_executable(test_dialogs_history tests/test_dialogs_history.cpp
-                   src/ui/dialogs.cpp src/ui/history.cpp
+                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/history.cpp
                    src/ui/menu.cpp src/ui/chat_helpers.cpp
                    src/ui/completion.cpp src/ui/inline_bots.cpp
                    src/ui/boxes/peer_list_box.cpp
@@ -260,6 +260,22 @@ if(BUILD_TESTING)
     target_link_libraries(test_dialogs_history PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES})
     add_test(NAME dialogs_history COMMAND test_dialogs_history)
+
+    # Chat-list batch 1: archive / read state / clear / delete / leave /
+    # pinned order / mute plans, TDLib request shapes, position echoes.
+    add_executable(test_chat_actions tests/test_chat_actions.cpp
+                   src/ui/chat_actions.cpp src/ui/menu.cpp src/ui/dialogs.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/apiwrap/api_wrap.cpp
+                   src/api/managers.cpp src/tdlib_client.cpp
+                   src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_chat_actions PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_chat_actions PRIVATE -Wall -Wextra)
+    target_link_libraries(test_chat_actions PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    add_test(NAME chat_actions COMMAND test_chat_actions)
 
     add_executable(test_chat_helpers_boxes
                    tests/test_chat_helpers_boxes.cpp
@@ -313,7 +329,7 @@ if(BUILD_TESTING)
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
-                   src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
+                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
@@ -430,7 +446,7 @@ if(BUILD_TESTING)
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp
-                   src/ui/dialogs.cpp src/ui/shell.cpp src/ui/menu.cpp
+                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
@@ -586,7 +602,7 @@ if(BUILD_TESTING)
     add_executable(test_completion tests/test_completion.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
@@ -659,7 +675,7 @@ if(BUILD_TESTING)
     add_executable(test_boxes_a tests/test_boxes_a.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp

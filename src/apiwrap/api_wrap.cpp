@@ -141,6 +141,68 @@ Json loadChatsRequest(bool archive, int limit) {
     return req;
 }
 
+Json addChatToListRequest(int64_t chatId, bool archive) {
+    Json req = obj("addChatToList");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("chat_list", obj(archive ? "chatListArchive" : "chatListMain"));
+    return req;
+}
+
+Json toggleChatIsMarkedAsUnreadRequest(int64_t chatId, bool markedUnread) {
+    Json req = obj("toggleChatIsMarkedAsUnread");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("is_marked_as_unread", Json::makeBool(markedUnread));
+    return req;
+}
+
+Json setPinnedChatsRequest(const std::vector<int64_t> &chatIds, bool archive) {
+    Json ids = Json::makeArr();
+    for (int64_t id : chatIds) ids.push(Json::makeInt(id));
+    Json req = obj("setPinnedChats");
+    req.set("chat_list", obj(archive ? "chatListArchive" : "chatListMain"));
+    req.set("chat_ids", std::move(ids));
+    return req;
+}
+
+Json deleteChatHistoryRequest(int64_t chatId, bool removeFromChatList,
+                              bool revoke) {
+    Json req = obj("deleteChatHistory");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("remove_from_chat_list", Json::makeBool(removeFromChatList));
+    req.set("revoke", Json::makeBool(revoke));
+    return req;
+}
+
+Json deleteChatRequest(int64_t chatId) {
+    Json req = obj("deleteChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    return req;
+}
+
+Json leaveChatRequest(int64_t chatId) {
+    Json req = obj("leaveChat");
+    req.set("chat_id", Json::makeInt(chatId));
+    return req;
+}
+
+Json readAllChatReactionsRequest(int64_t chatId) {
+    Json req = obj("readAllChatReactions");
+    req.set("chat_id", Json::makeInt(chatId));
+    return req;
+}
+
+Json readAllChatMentionsRequest(int64_t chatId) {
+    Json req = obj("readAllChatMentions");
+    req.set("chat_id", Json::makeInt(chatId));
+    return req;
+}
+
+Json readAllChatPollVotesRequest(int64_t chatId) {
+    Json req = obj("readAllChatPollVotes");
+    req.set("chat_id", Json::makeInt(chatId));
+    return req;
+}
+
 Json ApiWrap::inputReplyTo(int64_t messageId) {
     if (messageId == 0) return Json();  // null: no reply
     Json r = obj("inputMessageReplyToMessage");
@@ -271,13 +333,14 @@ int64_t ApiWrap::requestChat(int64_t chatId) {
     return extra;
 }
 
-int64_t ApiWrap::toggleChatIsPinned(int64_t chatId, bool isPinned) {
-    Json list = obj("chatListMain");
+int64_t ApiWrap::toggleChatIsPinned(int64_t chatId, bool isPinned,
+                                    bool archive) {
+    Json list = obj(archive ? "chatListArchive" : "chatListMain");
     Json req = obj("toggleChatIsPinned");
     req.set("chat_list", std::move(list));
     req.set("chat_id", Json::makeInt(chatId));
     req.set("is_pinned", Json::makeBool(isPinned));
-    return td_.send(req);
+    return trackChatAction(td_.send(req));
 }
 
 int64_t ApiWrap::setChatMute(int64_t chatId, int64_t muteForSeconds) {
@@ -323,14 +386,38 @@ int64_t ApiWrap::setChatNotificationSound(int64_t chatId, int64_t soundId) {
     return td_.send(req);
 }
 
-int64_t ApiWrap::setPinnedChats(const std::vector<int64_t> &chatIds) {
-    Json list = obj("chatListMain");
-    Json ids = Json::makeArr();
-    for (int64_t id : chatIds) ids.push(Json::makeInt(id));
-    Json req = obj("setPinnedChats");
-    req.set("chat_list", std::move(list));
-    req.set("chat_ids", std::move(ids));
-    return td_.send(req);
+int64_t ApiWrap::setPinnedChats(const std::vector<int64_t> &chatIds,
+                                bool archive) {
+    return trackChatAction(td_.send(setPinnedChatsRequest(chatIds, archive)));
+}
+
+int64_t ApiWrap::trackChatAction(int64_t extra, const std::string &modifyKey) {
+    if (!modifyKey.empty()) registerModifyRequest(modifyKey);
+    chatActionExtras_[extra] = modifyKey;
+    return extra;
+}
+
+int64_t ApiWrap::setChatArchived(int64_t chatId, bool archived) {
+    return trackChatAction(td_.send(addChatToListRequest(chatId, archived)));
+}
+
+int64_t ApiWrap::toggleChatIsMarkedAsUnread(int64_t chatId,
+                                            bool markedUnread) {
+    return trackChatAction(
+        td_.send(toggleChatIsMarkedAsUnreadRequest(chatId, markedUnread)));
+}
+
+int64_t ApiWrap::readAllChatReactions(int64_t chatId) {
+    return td_.send(readAllChatReactionsRequest(chatId));
+}
+
+int64_t ApiWrap::readAllChatPollVotes(int64_t chatId) {
+    return td_.send(readAllChatPollVotesRequest(chatId));
+}
+
+int64_t ApiWrap::deleteChat(int64_t chatId) {
+    return trackChatAction(td_.send(deleteChatRequest(chatId)),
+                           "delete-chat:" + std::to_string(chatId));
 }
 
 // ---------------------------------------------------------------- peers
@@ -900,12 +987,9 @@ int64_t ApiWrap::deleteMessages(int64_t chatId,
 
 int64_t ApiWrap::deleteChatHistory(int64_t chatId, bool removeFromChatList,
                                    bool revoke) {
-    Json req = obj("deleteChatHistory");
-    req.set("chat_id", Json::makeInt(chatId));
-    req.set("remove_from_chat_list", Json::makeBool(removeFromChatList));
-    req.set("revoke", Json::makeBool(revoke));
-    registerModifyRequest("delete-history:" + std::to_string(chatId));
-    return td_.send(req);
+    return trackChatAction(
+        td_.send(deleteChatHistoryRequest(chatId, removeFromChatList, revoke)),
+        "delete-history:" + std::to_string(chatId));
 }
 
 int64_t ApiWrap::deleteChatMessagesBySender(int64_t chatId, int64_t senderId) {
@@ -1094,9 +1178,7 @@ int64_t ApiWrap::joinChat(int64_t chatId) {
 }
 
 int64_t ApiWrap::leaveChat(int64_t chatId) {
-    Json req = obj("leaveChat");
-    req.set("chat_id", Json::makeInt(chatId));
-    return td_.send(req);
+    return trackChatAction(td_.send(leaveChatRequest(chatId)));
 }
 
 int64_t ApiWrap::setBio(const std::string &bio) {
@@ -1217,6 +1299,21 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         const Json *extra = u.find("@extra");
         int64_t ex = extra ? extra->asInt() : 0;
 
+        // Tracked chat-list actions: settle the in-flight key and keep
+        // the error text for the UI. The frame still flows on below.
+        if (ex != 0 && (t == "ok" || t == "error")) {
+            auto cit = chatActionExtras_.find(ex);
+            if (cit != chatActionExtras_.end()) {
+                if (!cit->second.empty()) clearModifyRequest(cit->second);
+                if (t == "error") {
+                    const Json *msg = u.find("message");
+                    lastChatActionError =
+                        msg ? msg->asString() : "Request failed";
+                }
+                chatActionExtras_.erase(cit);
+            }
+        }
+
         if (t == "error") {
             // An info/settings request failed: record the error text
             // for the pane (it shows an honest error state) and drop
@@ -1271,6 +1368,15 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
         } else if (t == "updateChatPosition") {
             const Json *p = u.find("position");
             if (p) session_.applyChatPosition(fieldInt(u, "chat_id"), *p);
+        } else if (t == "updateChatIsMarkedAsUnread") {
+            const Json *mu = u.find("is_marked_as_unread");
+            session_.setChatMarkedUnread(fieldInt(u, "chat_id"),
+                                         mu ? mu->asInt(0) != 0 : false);
+        } else if (t == "updateChatNotificationSettings") {
+            const Json *ns = u.find("notification_settings");
+            if (ns)
+                session_.applyChatNotificationSettings(
+                    fieldInt(u, "chat_id"), *ns);
         } else if (t == "updateChatReadInbox") {
             session_.applyChatReadInbox(fieldInt(u, "chat_id"),
                                         fieldInt(u, "last_read_inbox_message_id"),

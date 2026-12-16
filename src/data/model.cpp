@@ -230,6 +230,18 @@ Chat *Session::findChat(int64_t id) {
     return nullptr;
 }
 
+namespace {
+// mute_for is "seconds left"; INT32_MAX-ish values mean "forever"
+// (clients pass the largest int32 — ApiWrap::setChatMute does too).
+// Forever is stored as muteUntil 0 while Muted (model.h).
+int64_t muteUntilFromMuteFor(int64_t muteFor) {
+    if (muteFor >= 366LL * 24 * 3600) return 0;  // > 1 year: forever
+    return (int64_t)std::chrono::system_clock::to_time_t(
+               std::chrono::system_clock::now()) +
+           muteFor;
+}
+}  // namespace
+
 Chat *Session::chat(int64_t id) { return findChat(id); }
 
 const Chat *Session::chat(int64_t id) const {
@@ -262,6 +274,9 @@ void Session::upsertChat(const Json &chat) {
     c.unreadReactions = (int)fieldInt(chat, "unread_reaction_count");
     c.unreadPollVotes = (int)fieldInt(chat, "unread_poll_vote_count");
     c.canBeReported = fieldBool(chat, "can_be_reported");
+    c.markedUnread = fieldBool(chat, "is_marked_as_unread");
+    c.canBeDeletedOnlyForSelf = fieldBool(chat, "can_be_deleted_only_for_self");
+    c.canBeDeletedForAllUsers = fieldBool(chat, "can_be_deleted_for_all_users");
     if (const Json *photo = chat.find("photo"))
         c.hasPhoto = photo->isObject() && photo->find("big") != nullptr;
     c.lastReadOutbox = fieldInt(chat, "last_read_outbox_message_id");
@@ -271,6 +286,7 @@ void Session::upsertChat(const Json &chat) {
         const Json *content = lm->find("content");
         c.lastText = content ? messageContentText(*content) : "";
         c.lastTime = displayTime(fieldInt(*lm, "date"));
+        c.lastMessageId = fieldInt(*lm, "id");
     }
     const Json *pos = chat.find("positions");
     if (pos && pos->isArray()) {
@@ -282,6 +298,8 @@ void Session::upsertChat(const Json &chat) {
                 c.order = fieldInt(p, "order");
             } else if (lt == "chatListArchive") {
                 c.archived = true;
+                c.pinned = fieldBool(p, "is_pinned");
+                c.order = fieldInt(p, "order");
             }
         }
     }
@@ -289,15 +307,8 @@ void Session::upsertChat(const Json &chat) {
     const Json *ns = chat.find("notification_settings");
     if (ns && ns->isObject()) {
         int64_t muteFor = fieldInt(*ns, "mute_for");
-        if (muteFor > 0) {
-            c.mute = Chat::Mute::Muted;
-            c.muteUntil =
-                (int64_t)std::chrono::system_clock::to_time_t(
-                    std::chrono::system_clock::now()) +
-                muteFor;
-        } else {
-            c.mute = Chat::Mute::Unmuted;
-        }
+        c.mute = muteFor > 0 ? Chat::Mute::Muted : Chat::Mute::Unmuted;
+        c.muteUntil = muteFor > 0 ? muteUntilFromMuteFor(muteFor) : 0;
     }
     const Json *dm = chat.find("draft_message");
     if (dm && dm->isObject()) {
@@ -341,18 +352,61 @@ void Session::applyChatPosition(int64_t chatId, const Json &position) {
     if (!c) return;
     const Json *list = position.find("list");
     std::string lt = list ? list->tdType() : "";
+    int64_t order = fieldInt(position, "order");
+    // TDLib removes a chat from a list by sending its position with
+    // order 0 (td_api.tl chatPosition: "0 if the chat must be removed
+    // from the chat list"). addChatToList moves a chat between Main and
+    // Archive with TWO updates whose relative order is not guaranteed,
+    // so each branch only clears state the other list owns when it is
+    // really the list the chat currently sits in.
     if (lt == "chatListMain") {
-        c->pinned = fieldBool(position, "is_pinned");
-        c->order = fieldInt(position, "order");
-        c->archived = false;
+        if (order != 0) {
+            c->archived = false;
+            c->removedFromLists = false;
+            c->pinned = fieldBool(position, "is_pinned");
+            c->order = order;
+        } else if (!c->archived) {
+            // Left Main and is not (yet) in Archive: deleted / left /
+            // removed. An Archive position arriving next undoes this.
+            c->removedFromLists = true;
+            c->pinned = false;
+            c->order = 0;
+        }
     } else if (lt == "chatListArchive") {
-        c->archived = true;
-        c->pinned = fieldBool(position, "is_pinned");
-        c->order = fieldInt(position, "order");
+        if (order != 0) {
+            c->archived = true;
+            c->removedFromLists = false;
+            c->pinned = fieldBool(position, "is_pinned");
+            c->order = order;
+        } else if (c->archived) {
+            // Left the Archive; a Main position arriving next (or
+            // already applied) puts it back in the main list.
+            c->archived = false;
+            c->removedFromLists = true;
+            c->pinned = false;
+            c->order = 0;
+        }
     }
     // chatListFolder positions belong to a folder list, not the main
     // list: the chat stays visible in its folder; nothing to change here.
     bus_.publish(Event{EventType::ChatPositionChanged, chatId, 0, 0, ""});
+}
+
+void Session::applyChatNotificationSettings(int64_t chatId,
+                                            const Json &settings) {
+    Chat *c = findChat(chatId);
+    if (!c || !settings.isObject()) return;
+    int64_t muteFor = fieldInt(settings, "mute_for");
+    c->mute = muteFor > 0 ? Chat::Mute::Muted : Chat::Mute::Unmuted;
+    c->muteUntil = muteFor > 0 ? muteUntilFromMuteFor(muteFor) : 0;
+    bus_.publish(Event{EventType::ChatUpdated, chatId, 0, 0, ""});
+}
+
+void Session::setChatMarkedUnread(int64_t chatId, bool markedUnread) {
+    Chat *c = findChat(chatId);
+    if (!c) return;
+    c->markedUnread = markedUnread;
+    bus_.publish(Event{EventType::ChatRead, chatId, 0, 0, ""});
 }
 
 void Session::applyLastMessage(int64_t chatId, const Json &lastMessage,
@@ -362,6 +416,7 @@ void Session::applyLastMessage(int64_t chatId, const Json &lastMessage,
     const Json *content = lastMessage.find("content");
     c->lastText = content ? messageContentText(*content) : "";
     c->lastTime = displayTime(fieldInt(lastMessage, "date"));
+    c->lastMessageId = fieldInt(lastMessage, "id");
     if (positions.isArray()) {
         for (const Json &p : positions.arr) applyChatPosition(chatId, p);
     }

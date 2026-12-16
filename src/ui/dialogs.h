@@ -6,9 +6,9 @@
 //   * Chat list from getChats / updateNewChat / updateChatLastMessage /
 //     updateChatPosition; pinned order arrives in chatPosition.order /
 //     isPinned (dialogs.md §5, "Chat list").
-//   * Row 62px, avatar 46px, name + date, preview line, unread badge
-//     (dialogs.md §2.2; badge icons for mentions / reactions / polls in
-//     dialogs.style). Telim rows are 62px comfortable / 56px compact.
+//   * Row: avatar, name + date, preview line, unread badge (dialogs.md
+//     §2.2). Telim follows the Fluid spec: flat 68px comfortable / 56px
+//     compact rows, avatar 44 / 36, 12px selection radius, no cards.
 //   * Pinned first in user-defined order, then date-sorted (dialogs.md
 //     §2.2: "pinned-first (in the pinned order), then by last-message
 //     date descending"). Telim sorts on Chat::order (the TDLib position
@@ -38,11 +38,13 @@
 //   * The note's "searchPublicChat" is actually `searchPublicChats`
 //     (plural, td_api.tl:13049); "getChatDraftMessage" does NOT exist —
 //     cloud drafts arrive via updateChatDraftMessage only (model.h).
-//   * NO archive function: `toggleChatIsArchived` and `setChatPosition`
-//     are both absent from td_api.tl 1.8.71 — archive state is read-only
-//     from updateChatPosition (chatListArchive). The archive ACTION is
-//     therefore a TODO(P2) below; the menu item is disabled with that
-//     reason and no button claims to archive.
+//   * Archive / unarchive: `addChatToList chat_id chat_list:chatListArchive`
+//     (chatListMain to unarchive) — present since TDLib 1.6. An earlier
+//     note here claimed there was no archive function because it looked
+//     for toggleChatIsArchived / setChatPosition; corrected in chat-list
+//     batch 1, where the row menu gained Archive/Unarchive, Mark as
+//     unread, Clear history / Delete chat / Leave (with confirmation),
+//     pinned reordering and mute durations (ui/chat_actions.h).
 //
 // This module never executes an action itself: drawDialogs returns a
 // DialogsAction and main.cpp executes it via ApiWrap.
@@ -63,8 +65,10 @@
 namespace telim::dialogs {
 
 // The list tab strip (dialogs.md §2.5; tabs All / Unread / Groups /
-// Channels — the Fluid tab bar in src/ui/fluid/widgets.h). Folder tabs
-// (user folders) are separate: see DialogsState::folderId.
+// Channels). Folder tabs (user folders) share the same scrolling row;
+// picking one sets DialogsState::folderId and resets the type tab to
+// All, picking a type tab clears the folder (dialogTabIndex /
+// applyDialogTabClick below).
 enum class DialogsTab { All, Unread, Groups, Channels };
 
 // Per-column UI state, owned by main.cpp (one instance for the list).
@@ -87,11 +91,19 @@ struct DialogsState {
     std::string kindFilter;
 };
 
+// The unified tab row: index 0..3 are the type tabs, 4.. the folders in
+// Session::folders() order. Pure (tested).
+std::vector<std::string> dialogTabLabels(const data::Session &session);
+int dialogTabIndex(const data::Session &session, const DialogsState &state);
+void applyDialogTabClick(const data::Session &session, DialogsState &state,
+                         int index);
+
 // External code must use this setter (not assign .query directly):
 // it keeps the search buffer in sync with the query.
 void setDialogsQuery(DialogsState &state, const std::string &query);
 
-// Tab predicate (dialogs.md §2.9 chat-type filter). Groups =
+// Tab predicate (dialogs.md §2.9 chat-type filter). Unread = any unread
+// counter or a manual unread mark (menu::chatHasUnread). Groups =
 // kind "Group" (basic groups and supergroups alike — Telim's model
 // collapses both to "Group"); Channels = kind "Channel".
 bool chatMatchesTab(const data::Chat &chat, DialogsTab tab);
@@ -150,15 +162,19 @@ struct DialogsAction {
     int64_t contextMenuChatId = 0;  // user opened the row menu (the chat
                                     // the chosen chatMenuAction applies to)
     int chatMenuAction = 0;         // a menu::MenuAction value, or 0
+                                    // (main.cpp executes it through
+                                    // chat_actions: plan or confirmation)
     bool requestMoreChats = false;  // user hit "Load more chats"
 };
 
-// Draw the whole chats column: search field, folder strip (when folders
-// exist), tab bar, archive band, PINNED / RECENT sections, rows at 62px
-// comfortable / 56px compact with avatar, title, preview, time, unread
-// badge (mentions shown distinctly) and typing indicator. The row menu
-// (right-click, via cui_context_menu_begin) renders the full
-// menu::chatContextMenu and returns the chosen action in
+// Draw the whole chats column: search field (Ctrl K hint), ONE
+// horizontally scrolling tab row (All / Unread / Groups / Channels, then
+// one tab per chat folder), archive band, PINNED / RECENT sections and
+// flat rows (68px comfortable / 56px compact) with avatar, title, mute
+// and pin marks, preview, time, unread badge (mentions shown distinctly;
+// a marked-unread chat shows a dot) and typing indicator. Right-click
+// opens menu::chatContextMenu (with the pinned Move up/down context) as
+// a popover; the chosen action is returned in
 // DialogsAction::chatMenuAction for main.cpp to execute.
 DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
                           DialogsState &state, int64_t selectedChatId,

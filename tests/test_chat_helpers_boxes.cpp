@@ -373,10 +373,11 @@ int main() {
         CHECK(hasAction(m, MenuAction::kMarkRead));
         CHECK(hasAction(m, MenuAction::kUnpin));
         CHECK(!hasAction(m, MenuAction::kPin));
+        // Archive is live since chat-list batch 1 (addChatToList).
         const telim::menu::MenuItem *arch = findAction(m, MenuAction::kArchive);
         CHECK(arch != nullptr);
-        CHECK(arch && !arch->enabled);  // MUST be disabled: no TDLib fn
-        CHECK(telim::menu::disabledReason(m, MenuAction::kArchive) != nullptr);
+        CHECK(arch && arch->enabled);
+        CHECK(telim::menu::disabledReason(m, MenuAction::kArchive) == nullptr);
 
         Chat plain;
         plain.id = 2;
@@ -385,10 +386,12 @@ int main() {
         plain.unread = 0;
         plain.mute = Chat::Mute::Unmuted;
         telim::menu::Menu m2 = telim::menu::chatContextMenu(plain);
-        CHECK(hasAction(m2, MenuAction::kMute));
+        // "Mute…" opens the duration picker (batch 1).
+        CHECK(hasAction(m2, MenuAction::kMuteCustom));
         CHECK(hasAction(m2, MenuAction::kPin));
-        const telim::menu::MenuItem *mr = findAction(m2, MenuAction::kMarkRead);
-        CHECK(mr && !mr->enabled);  // nothing unread
+        // Nothing unread: Mark as unread replaces Mark as read.
+        CHECK(!hasAction(m2, MenuAction::kMarkRead));
+        CHECK(hasAction(m2, MenuAction::kMarkUnread));
     }
 
     // ---------------------------------------------- message context menu

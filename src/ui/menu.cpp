@@ -99,49 +99,124 @@ int renderMenuItems(cui_ctx *ui, const Menu &menu) {
 
 }  // namespace
 
+bool chatHasUnread(const data::Chat &chat) {
+    return chat.unread > 0 || chat.unreadMentions > 0 ||
+           chat.unreadReactions > 0 || chat.unreadPollVotes > 0 ||
+           chat.markedUnread;
+}
+
+ChatActionRights chatActionRights(const data::Chat &chat) {
+    ChatActionRights r;
+    const bool saved = chat.kind == "Saved";
+    const bool isGroup = chat.kind == "Group";
+    const bool isChannel = chat.kind == "Channel";
+    const bool privateLike = !isGroup && !isChannel;  // Chat/Bot/Saved/Secret
+    r.canArchive = !saved && !chat.archived;
+    r.canUnarchive = !saved && chat.archived;
+    r.canMarkRead = chatHasUnread(chat);
+    r.canMarkUnread = !r.canMarkRead;
+    if (privateLike) {
+        // deleteChatHistory(revoke=false) always works for private-type
+        // chats; the flags only decide whether revoke is possible.
+        r.canClearHistory = true;
+        r.canDeleteChat = true;
+        r.canRevoke = chat.canBeDeletedForAllUsers && !saved &&
+                      !chat.isSecret() && chat.kind != "Bot";
+    } else if (isGroup) {
+        r.canLeave = true;
+        r.canClearHistory = chat.canBeDeletedOnlyForSelf;
+        r.canDeleteForEveryone = chat.canBeDeletedForAllUsers;
+    } else {  // channel
+        r.canLeave = true;
+        r.canDeleteForEveryone = chat.canBeDeletedForAllUsers;
+    }
+    return r;
+}
+
 Menu chatContextMenu(const data::Chat &chat) {
+    return chatContextMenu(chat, ChatMenuContext{});
+}
+
+Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx) {
     Menu menu;
-    // Mute/Unmute flips with the current mute state (menu_mute.cpp
-    // ToggleMuteForever; mute is a notification setting, muteFor).
+    const ChatActionRights rights = chatActionRights(chat);
+    // Mute: Unmute while muted; otherwise "Mute…" opens the duration
+    // picker (1 hour / 8 hours / 2 days / 1 week / forever / custom —
+    // completion::drawMutePicker). Telim has no submenu primitive, so
+    // the durations live in that dialog (menu_mute.cpp offers the same
+    // presets as a submenu).
     if (chat.mute == data::Chat::Mute::Muted)
         menu.items.push_back(
             item("Unmute", MenuAction::kUnmute, CUI_ICON_VOLUME_2, true,
                  false, "volume"));
-    else {
-        menu.items.push_back(item("Mute", MenuAction::kMute, CUI_ICON_VOLUME_X,
-                                  true, false, "mute"));
-        // "Mute for…" opens the duration picker (presets + custom —
-        // completion tranche). The plain Mute row above stays the
-        // forever toggle (menu_mute.cpp ToggleMuteForever); Telim has
-        // no submenu primitive, so the durations live behind this row.
-        menu.items.push_back(item("Mute for…", MenuAction::kMuteCustom,
-                                  CUI_ICON_CLOCK, true, false, "clock"));
-    }
-    // Mark as read: only meaningful while there is something unread.
-    MenuItem markRead = item("Mark as read", MenuAction::kMarkRead,
-                             CUI_ICON_CHECK_CHECK, true, false,
-                             "check-double");
-    markRead.enabled = chat.unread > 0 || chat.unreadMentions > 0 ||
-                       chat.unreadReactions > 0 || chat.unreadPollVotes > 0;
-    menu.items.push_back(markRead);
-    // Pin/Unpin flips with the pinned flag.
-    if (chat.pinned)
+    else
+        menu.items.push_back(item("Mute…", MenuAction::kMuteCustom,
+                                  CUI_ICON_VOLUME_X, true, false, "mute"));
+    // Mark as read / Mark as unread flip with the unread state
+    // (toggleChatIsMarkedAsUnread for the latter).
+    if (rights.canMarkRead)
+        menu.items.push_back(item("Mark as read", MenuAction::kMarkRead,
+                                  CUI_ICON_CHECK_CHECK, true, false,
+                                  "check-double"));
+    else
+        menu.items.push_back(item("Mark as unread", MenuAction::kMarkUnread,
+                                  CUI_ICON_MAIL, true, false,
+                                  "mark-unread"));
+    // Pin/Unpin flips with the pinned flag; pinned chats can be moved
+    // within the pinned block (setPinnedChats).
+    if (chat.pinned) {
         menu.items.push_back(item("Unpin", MenuAction::kUnpin, CUI_ICON_MAP_PIN,
                                   true, false, "unpin"));
-    else
+        if (ctx.canMovePinnedUp)
+            menu.items.push_back(item("Move up", MenuAction::kMovePinnedUp,
+                                      CUI_ICON_ARROW_UP, true, false,
+                                      "chevron-up"));
+        if (ctx.canMovePinnedDown)
+            menu.items.push_back(item("Move down",
+                                      MenuAction::kMovePinnedDown,
+                                      CUI_ICON_ARROW_DOWN, true, false,
+                                      "chevron-down"));
+    } else {
         menu.items.push_back(item("Pin", MenuAction::kPin, CUI_ICON_MAP_PIN,
                                   true, false, "pin"));
-    // TODO(P2): verify against a newer TDLib — no archive function in td_api.tl 1.8.71
-    MenuItem archive = item("Archive", MenuAction::kArchive, CUI_ICON_ARCHIVE,
-                            true, false, "archive");
-    archive.enabled = false;
-    menu.items.push_back(archive);
+    }
+    // Archive / Unarchive: addChatToList (chatListArchive / chatListMain).
+    if (rights.canArchive)
+        menu.items.push_back(item("Archive", MenuAction::kArchive,
+                                  CUI_ICON_ARCHIVE, true, false, "archive"));
+    if (rights.canUnarchive)
+        menu.items.push_back(item("Unarchive", MenuAction::kUnarchive,
+                                  CUI_ICON_ARCHIVE, true, false,
+                                  "archive"));
     // Report photo (boxes tail-A): only when TDLib says the chat can
     // be reported and it has a photo (reportChatPhoto td_api.tl:17713
     // requires chat.can_be_reported; full-photo id from PeerFull).
     if (chat.canBeReported && chat.hasPhoto)
         menu.items.push_back(item("Report photo", MenuAction::kReportPhoto,
                                   CUI_ICON_FLAG, true, false, "flag"));
+    // Destructive group, after a separator. Each row opens a Fluid
+    // confirmation (chat_actions.h); nothing is deleted from here.
+    bool anyDanger = rights.canClearHistory || rights.canDeleteChat ||
+                     rights.canLeave || rights.canDeleteForEveryone ||
+                     chat.isSecret();
+    if (anyDanger) menu.items.push_back(MenuItem{});  // separator
+    if (rights.canClearHistory)
+        menu.items.push_back(item("Clear history…", MenuAction::kClearHistory,
+                                  CUI_ICON_TRASH_2, true, true,
+                                  "clear-history"));
+    if (rights.canDeleteChat)
+        menu.items.push_back(item("Delete chat…", MenuAction::kDeleteChat,
+                                  CUI_ICON_TRASH_2, true, true, "delete"));
+    if (rights.canLeave)
+        menu.items.push_back(item(chat.kind == "Channel" ? "Leave channel…"
+                                                         : "Leave group…",
+                                  MenuAction::kLeaveChat, CUI_ICON_LOG_OUT,
+                                  true, true, "logout"));
+    if (rights.canDeleteForEveryone)
+        menu.items.push_back(item(chat.kind == "Channel" ? "Delete channel…"
+                                                         : "Delete group…",
+                                  MenuAction::kDeleteForEveryone,
+                                  CUI_ICON_TRASH_2, true, true, "delete"));
     // Secret chats (TDLib-only): closeSecretChat ends the encrypted
     // chat (td_api.tl:17132). Destructive: the chat and its messages
     // are gone on this device.
@@ -266,9 +341,6 @@ int64_t muteActionSeconds(MenuAction action) {
 const char *disabledReason(const Menu &menu, MenuAction action) {
     for (const MenuItem &it : menu.items) {
         if (it.action == (int)action && !it.enabled) {
-            if (action == MenuAction::kArchive)
-                return "Archive is not available yet: no archive function "
-                       "in TDLib v1.8.71 (verify against a newer TDLib).";
             return "This action is not available here.";
         }
     }

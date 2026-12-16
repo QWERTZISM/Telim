@@ -49,9 +49,10 @@
 //   * No `getChatDraftMessage`: cloud drafts arrive via
 //     updateChatDraftMessage / the chat.draft_message field only; the
 //     client can only SET them (setChatDraftMessage).
-//   * No archive function (`toggleChatIsArchived` / `setChatPosition`
-//     absent): archive state is read-only from updateChatPosition
-//     (chatListArchive); the archive ACTION is a P2 gap, see ApiWrap.
+//   * Archive state comes from updateChatPosition (chatListArchive);
+//     the archive ACTION is addChatToList (ApiWrap::setChatArchived).
+//     `toggleChatIsArchived` / `setChatPosition` do not exist, which an
+//     earlier note misread as "no archive function".
 //   * No `migrateChat`: group migration is server-automatic.
 //   * No `getChatFolders` plural / `setChatFolder`: folders arrive via
 //     getChatFolder per id + updateChatFolders.
@@ -251,6 +252,7 @@ struct Chat {
                        // has no secret chats)
     std::string lastText;
     std::string lastTime;  // display string, e.g. "10:41"
+    int64_t lastMessageId = 0;  // chat.last_message.id (0 = unknown)
     // Unread is four separate things (data.md §4.3): a single badge
     // count cannot represent them.
     int unread = 0;
@@ -264,7 +266,20 @@ struct Chat {
     // :808) present. The reportable full-photo file id itself lives in
     // PeerFull::photoFileId (only full chatPhoto photos can be reported).
     bool canBeReported = false;
-    bool hasPhoto = false;  // position list is chatListArchive
+    bool hasPhoto = false;
+    // Chat-list actions (batch 1). chat.is_marked_as_unread and the two
+    // deletion capabilities come straight from the TDLib `chat` object
+    // (td_api.tl `chat`: is_marked_as_unread, can_be_deleted_only_for_self,
+    // can_be_deleted_for_all_users); updateChatIsMarkedAsUnread keeps the
+    // flag current. removedFromLists is set when TDLib reports the chat's
+    // position in Main (and Archive) with order 0 — the chat was deleted,
+    // left, or its history cleared with remove_from_chat_list — so the
+    // list hides it while the Session keeps the object (TDLib keeps it
+    // too; a later position update with a non-zero order brings it back).
+    bool markedUnread = false;
+    bool canBeDeletedOnlyForSelf = false;
+    bool canBeDeletedForAllUsers = false;
+    bool removedFromLists = false;
     // Secret chats (kind == "Secret"): the TDLib secret_chat_id from
     // chatTypeSecret (td_api.tl:4207); 0 for every other chat.
     int32_t secretChatId = 0;
@@ -614,7 +629,16 @@ public:
     const Chat *chat(int64_t id) const;
     void addChat(Chat c);  // mock seeding / tests: inserts or replaces
     void upsertChat(const Json &chat);  // TDLib `chat` object
+    // chatPosition for chatListMain / chatListArchive. Archive moves
+    // arrive as two updates in either order (Main order 0 + Archive
+    // order N, or the reverse); the result is the same either way.
     void applyChatPosition(int64_t chatId, const Json &position);
+    // chatNotificationSettings -> Chat::mute / muteUntil (mute_for is
+    // seconds left; 0 = unmuted). Used by upsertChat and by
+    // updateChatNotificationSettings.
+    void applyChatNotificationSettings(int64_t chatId, const Json &settings);
+    // updateChatIsMarkedAsUnread.
+    void setChatMarkedUnread(int64_t chatId, bool markedUnread);
     void applyLastMessage(int64_t chatId, const Json &lastMessage,
                           const Json &positions);
     void applyChatReadInbox(int64_t chatId, int64_t lastReadInboxId,
