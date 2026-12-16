@@ -133,6 +133,17 @@ target_sources(telim PRIVATE
 # engine, send-side BOC builder, live toncenter transport and News
 # MTProto transport are still open — see src/wallet/wallet.h and
 # src/news/news_requests.h; stubs refuse honestly, never fake.
+# MTProto core foundation (staged): TL serialisation, crypto,
+# auth-key exchange steps, MTProto 2.0 framing, loopback-only
+# transport. No socket code, no live session — News/conference
+# stubs report the foundation state honestly (src/mtproto/).
+target_sources(telim PRIVATE
+               src/mtproto/tl.cpp
+               src/mtproto/crypto.cpp
+               src/mtproto/auth.cpp
+               src/mtproto/framing.cpp
+               src/mtproto/transport.cpp
+               src/mtproto/news_tl.cpp)
 target_sources(telim PRIVATE
                src/wallet/boc.cpp
                src/wallet/cell.cpp
@@ -321,7 +332,8 @@ if(BUILD_TESTING)
     # results, tgw bridge, Passport/Payment forms, IV page model, export
     # formatting, statistics aggregation. No display needed.
     add_executable(test_calls tests/test_calls.cpp
-                   src/ui/calls.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp)
+                   src/ui/calls.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
+                   src/mtproto/transport.cpp src/mtproto/tl.cpp)
     target_include_directories(test_calls PRIVATE src)
     target_compile_options(test_calls PRIVATE -Wall -Wextra)
     target_link_libraries(test_calls PRIVATE cui::cui)
@@ -551,7 +563,8 @@ if(BUILD_TESTING)
 
     add_executable(test_news tests/test_news.cpp
                    src/news/news_model.cpp src/news/news_requests.cpp
-                   src/ui/news.cpp)
+                   src/ui/news.cpp
+                   src/mtproto/transport.cpp src/mtproto/tl.cpp)
     target_include_directories(test_news PRIVATE src)
     target_compile_options(test_news PRIVATE -Wall -Wextra)
     target_link_libraries(test_news PRIVATE cui::cui)
@@ -698,4 +711,18 @@ if(BUILD_TESTING)
         target_link_libraries(test_boxes_c PRIVATE Td::TdJson)
     endif()
     add_test(NAME boxes_c COMMAND test_boxes_c)
+
+    # MTProto core foundation: TL round-trips, crypto vectors/self
+    # round-trips, Pollard-rho, full auth exchange vs an in-test
+    # fake server, framing round-trip/tamper, News TL serialisation,
+    # honest stub states. Offline only — no network, no credentials.
+    add_executable(test_mtproto tests/test_mtproto.cpp
+                   src/mtproto/tl.cpp src/mtproto/crypto.cpp
+                   src/mtproto/auth.cpp src/mtproto/framing.cpp
+                   src/mtproto/transport.cpp src/mtproto/news_tl.cpp
+                   src/news/news_model.cpp src/news/news_requests.cpp)
+    target_include_directories(test_mtproto PRIVATE src)
+    target_compile_options(test_mtproto PRIVATE -Wall -Wextra)
+    target_link_libraries(test_mtproto PRIVATE OpenSSL::Crypto)
+    add_test(NAME mtproto COMMAND test_mtproto)
 endif()

@@ -2,6 +2,8 @@
 
 #include "news/news_requests.h"
 
+#include "mtproto/transport.h"
+
 namespace telim::news {
 
 namespace {
@@ -44,9 +46,9 @@ bool StubNewsTransport::send(const MtProtoRequest &request, Json &outResult,
                              std::string &outError) {
     (void)outResult;
     outError = "custom MTProto transport not available: " + request.method +
-               " has no TDLib equivalent (see src/news/news_requests.h); "
-               "the feed_* family needs a custom MTProto transport "
-               "before live News can load";
+               " has no TDLib equivalent (see src/news/news_requests.h); " +
+               mtproto::foundationStatus() +
+               " — live News cannot load yet";
     return false;
 }
 

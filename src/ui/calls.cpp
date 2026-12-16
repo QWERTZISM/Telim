@@ -14,6 +14,7 @@
 // video area render labelled placeholder tiles; there is no video
 // widget in CUI v1.5.0.
 
+#include "mtproto/transport.h"
 #include "ui/calls.h"
 
 #include <algorithm>
@@ -1041,8 +1042,9 @@ Json buildCreateConferenceCall(std::string &reason) {
     // (MTPphone_CreateConferenceCall is MTProto-only). This must be
     // implemented as raw MTProto or left out of scope — never faked.
     reason =
-        "Conference calls need raw MTProto (MTPphone_CreateConferenceCall); "
-        "no TDLib function exists (TODO(P3)).";
+        "Conference calls need raw MTProto (phone.createConferenceCall); "
+        "no TDLib function exists. " +
+        mtproto::foundationStatus() + " (TODO(P3)).";
     return Json();  // null Json = no request built
 }
 
