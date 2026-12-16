@@ -277,6 +277,22 @@ if(BUILD_TESTING)
                           ${FFMPEG_LIBRARIES})
     add_test(NAME chat_actions COMMAND test_chat_actions)
 
+    # History batch 2: virtualisation / anchoring / jump / selection /
+    # typing / drafts / paging merges (pure logic).
+    add_executable(test_history_core tests/test_history_core.cpp
+                   src/ui/history_list.cpp src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/apiwrap/api_wrap.cpp
+                   src/api/managers.cpp src/tdlib_client.cpp
+                   src/ui/fluid/widgets.cpp src/ui/fluid/theme.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_history_core PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_history_core PRIVATE -Wall -Wextra)
+    target_link_libraries(test_history_core PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    add_test(NAME history_core COMMAND test_history_core)
+
     add_executable(test_chat_helpers_boxes
                    tests/test_chat_helpers_boxes.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
