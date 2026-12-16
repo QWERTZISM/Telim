@@ -120,6 +120,15 @@ target_sources(telim PRIVATE
 # export, statistics, WebAuthn). The statistics screens extend the
 # info/ statistics pane (src/ui/info_stats.cpp) rather than duplicating
 # it.
+# Call media foundation: RTP/RTCP, jitter buffer, SRTP, UDP
+# transport behind the CallTransport seam. Loopback-proven only;
+# live Telegram calls still need tgcalls E2E + Opus (TODO(P3)).
+target_sources(telim PRIVATE
+               src/calls/media/rtp.cpp
+               src/calls/media/jitter.cpp
+               src/calls/media/codec.cpp
+               src/calls/media/srtp.cpp
+               src/calls/media/udp_transport.cpp)
 target_sources(telim PRIVATE
                src/ui/calls.cpp
                src/ui/webauthn.cpp
@@ -342,10 +351,13 @@ if(BUILD_TESTING)
     # formatting, statistics aggregation. No display needed.
     add_executable(test_calls tests/test_calls.cpp
                    src/ui/calls.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
-                   src/mtproto/transport.cpp src/mtproto/tl.cpp)
+                   src/mtproto/transport.cpp src/mtproto/tl.cpp
+                   src/calls/media/rtp.cpp src/calls/media/jitter.cpp
+                   src/calls/media/codec.cpp src/calls/media/srtp.cpp
+                   src/calls/media/udp_transport.cpp)
     target_include_directories(test_calls PRIVATE src)
     target_compile_options(test_calls PRIVATE -Wall -Wextra)
-    target_link_libraries(test_calls PRIVATE cui::cui)
+    target_link_libraries(test_calls PRIVATE cui::cui OpenSSL::Crypto)
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_calls PRIVATE Td::TdJson)
     endif()
@@ -776,4 +788,24 @@ if(BUILD_TESTING)
     target_link_libraries(test_mtproto2_integration
                           PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
     add_test(NAME mtproto2_integration COMMAND test_mtproto2_integration)
+
+    # Call media foundation: RTP/RTCP round-trips + malformed,
+    # jitter buffer reorder/loss, SRTP RFC 3711 Appendix B.3 KDF
+    # vectors + protect/unprotect/replay, UDP loopback exchange
+    # through the jitter buffer (plain + SRTP), honest codec /
+    # LiveTransport states. Offline only — 127.0.0.1, no live call.
+    add_executable(test_callmedia tests/test_callmedia.cpp
+                   src/ui/calls.cpp src/data/model.cpp
+                   src/data/secret_chat.cpp src/tdlib_client.cpp
+                   src/mtproto/transport.cpp src/mtproto/tl.cpp
+                   src/calls/media/rtp.cpp src/calls/media/jitter.cpp
+                   src/calls/media/codec.cpp src/calls/media/srtp.cpp
+                   src/calls/media/udp_transport.cpp)
+    target_include_directories(test_callmedia PRIVATE src)
+    target_compile_options(test_callmedia PRIVATE -Wall -Wextra)
+    target_link_libraries(test_callmedia PRIVATE cui::cui OpenSSL::Crypto)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_callmedia PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME callmedia COMMAND test_callmedia)
 endif()

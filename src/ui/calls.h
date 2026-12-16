@@ -50,13 +50,13 @@
 //     TODO(P3) in calls.cpp — never a fake join.
 //
 // Custom P3 work, marked TODO(P3) and never faked:
-//   * Live media transport (RTP/WebRTC/tgvoip equivalent): the
-//     Transport interface below + a real in-memory LoopbackTransport
-//     (signalling bytes + frame counters, usable in tests and mock
-//     mode). A live engine must implement Transport and feed
-//     sendCallSignalingData; until then the UI shows an honest
-//     "media engine not connected" note and audio/video controls are
-//     disabled outside mock mode.
+//   * Live media transport: the media CORE landed 16 Dec 2026
+//     (src/calls/media/: RTP/RTCP, jitter buffer, SRTP, UDP
+//     transport implementing CallTransport, loopback-proven), but
+//     a live Telegram call additionally needs the tgcalls E2E key
+//     exchange + reflector protocol and Opus/capture — still
+//     TODO(P3). LiveTransport reports that foundation state
+//     honestly; audio/video controls stay disabled outside mock.
 //   * CUI has no video widget: the remote-video area and the tile grid
 //     render as labelled placeholder tiles (participant name + state)
 //     until a CUI video surface lands — a design decision, flagged in
@@ -75,6 +75,7 @@
 
 #include <cui/cui.h>
 
+#include "calls/media/foundation.h"
 #include "data/model.h"
 #include "json.h"
 #include "tdlib_client.h"
@@ -502,10 +503,10 @@ public:
 // order, with byte/frame counters. It proves the controller <->
 // transport seam and the signalling path end to end in tests and mock
 // mode. It is NOT a live call: no network, no codec, no capture.
-// TODO(P3): replace with a live RTP/WebRTC engine (libtgvoip or
-// equivalent) implementing CallTransport; the live engine must also
-// supply Opus, echo cancellation and camera/mic capture, none of
-// which TDLib provides.
+// The UDP/RTP media core exists (src/calls/media/); what remains
+// TODO(P3) is the tgcalls E2E/reflector layer plus Opus, echo
+// cancellation and camera/mic capture, none of which TDLib
+// provides.
 class LoopbackTransport : public CallTransport {
 public:
     const char *name() const override { return "loopback"; }
@@ -536,8 +537,7 @@ public:
     const char *name() const override { return "live-todo-p3"; }
     TransportState state() const override { return TransportState::Failed; }
     std::string lastError() const override {
-        return "TODO(P3): live RTP/WebRTC media engine not landed — "
-               "no audio/video transport yet";
+        return "TODO(P3): " + media::mediaFoundationStatus();
     }
     bool produceSignaling(std::vector<uint8_t> &) override { return false; }
     bool consumeSignaling(const std::vector<uint8_t> &) override {

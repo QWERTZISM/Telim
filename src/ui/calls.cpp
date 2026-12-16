@@ -1,11 +1,10 @@
 // Telim — calls/ implementation (fresh code; see calls.h).
 //
-// TODO(P3) — live media transport: LoopbackTransport below is the only
-// real transport. A live RTP/WebRTC engine (libtgvoip or equivalent)
-// must implement CallTransport, feed its signalling bytes through
-// sendCallSignalingData, and consume updateCall signalling. Until it
-// lands, LiveTransport reports failure honestly and the UI disables
-// media controls outside mock mode.
+// TODO(P3) — live Telegram calls: the media core (src/calls/media/:
+// RTP/RTCP, jitter, SRTP, UDP CallTransport) landed 16 Dec 2026 and
+// is loopback-proven, but tgcalls E2E key exchange, the reflector
+// protocol, Opus and capture/playback remain. LiveTransport reports
+// the foundation state honestly; UI disables media outside mock.
 // TODO(P3) — conference calls: no TDLib function exists
 // (buildCreateConferenceCall returns empty + a reason). Creating or
 // joining a conference needs raw MTProto (MTPphone_CreateConferenceCall
@@ -1289,8 +1288,9 @@ void transportNote(cui_ctx *ui, const CallsState &state, bool mock) {
         note(ui, "Mock mode: audio/video run over the local loopback "
                  "transport (no network, no live media).");
     } else if (!mediaAvailable(state, mock)) {
-        note(ui, "Live media engine not connected yet (TODO(P3)): audio "
-                 "and video are unavailable — signalling only.");
+        note(ui, "Live calls not connected yet (TODO(P3)): media core "
+                 "(RTP/SRTP/UDP) landed, tgcalls E2E + Opus remain — "
+                 "signalling only.");
     }
 }
 
