@@ -727,7 +727,9 @@ void testCollectibleMoveNft() {
     WalletUiState state = armedSendState();
     state.data.address = kValidRecipient;
     state.data.collectibles.push_back(
-        telim::wallet::Collectible{"Gift", "gift", kZeroAddress, false});
+        telim::wallet::Collectible{"Gift", "gift", kZeroAddress, false,
+                                   "", "", "", "", "", 0, 0, "", 0, 0,
+                                   0, ""});
     state.selectedCollectible = 0;
     FakeSigner fake;
     std::string capturedTx;
@@ -847,8 +849,11 @@ void testApplyResponses() {
     CHECK(state.pendingSends.size() == 1);
     CHECK(state.pendingSends[0].resolved == true);
     CHECK(state.pendingSends[0].txId == "tx-abc");
-    CHECK(state.data.history[0].status == "Sent");
+    // The journal row is replaced by the mapped
+    // tonWalletTransaction (wallet_mapping): status "Success".
+    CHECK(state.data.history[0].status == "Success");
     CHECK(state.data.history[0].id == "tx-abc");
+    CHECK(state.data.history[0].txHash == "hash-1");
 
     // Pending transfer: transaction null -> stays Pending, msg_hash
     // kept for a later getTonWalletTransactionByMsgHash poll.

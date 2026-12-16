@@ -138,7 +138,9 @@ target_sources(telim PRIVATE
                src/wallet/cell.cpp
                src/wallet/boc_build.cpp
                src/wallet/toncenter.cpp
+               src/wallet/journal.cpp
                src/wallet/wallet.cpp
+               src/wallet/wallet_mapping.cpp
                src/ui/wallet.cpp
                src/news/news_model.cpp
                src/news/news_requests.cpp
@@ -298,8 +300,10 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp
                    src/wallet/cell.cpp src/wallet/boc_build.cpp
                    src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
                    src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
                    src/media/ocr.cpp)
@@ -412,8 +416,10 @@ if(BUILD_TESTING)
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
                    src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
                    src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp
                    src/wallet/cell.cpp src/wallet/boc_build.cpp
                    src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
                    src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
                    src/media/ocr.cpp)
@@ -470,10 +476,12 @@ if(BUILD_TESTING)
     # (cell / boc_build / boc / mnemonic / signer / wallet_signer)
     # and OpenSSL, so the real build + sign flow is exercised.
     add_executable(test_wallet_sign tests/test_wallet_sign.cpp
-                   src/ui/wallet.cpp src/wallet/wallet.cpp src/ui/kit.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp src/ui/kit.cpp
                    src/ui/qr.cpp src/tdlib_client.cpp src/api/managers.cpp
                    src/wallet/cell.cpp src/wallet/boc_build.cpp
                    src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
                    src/wallet/signer.cpp src/wallet/wallet_signer.cpp)
     target_include_directories(test_wallet_sign PRIVATE src)
     target_compile_options(test_wallet_sign PRIVATE -Wall -Wextra)
@@ -482,6 +490,64 @@ if(BUILD_TESTING)
         target_link_libraries(test_wallet_sign PRIVATE Td::TdJson)
     endif()
     add_test(NAME wallet_sign COMMAND test_wallet_sign)
+
+    # Wallet tail A: tonWalletTransactions / tonNfts response mapping
+    # (all transaction types, unknown-type rows, NFT media fields)
+    # plus panel-open request + @extra response wiring. Offline only
+    # (fake hooks, fixture JSON from td_api.tl shapes).
+    # (sources shared: ui/wallet.cpp pulls journal/toncenter/mapping)
+    add_executable(test_wallet_mapping tests/test_wallet_mapping.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp src/ui/kit.cpp
+                   src/ui/qr.cpp src/tdlib_client.cpp src/api/managers.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp)
+    target_include_directories(test_wallet_mapping PRIVATE src)
+    target_compile_options(test_wallet_mapping PRIVATE -Wall -Wextra)
+    target_link_libraries(test_wallet_mapping PRIVATE cui::cui
+                          OpenSSL::Crypto)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_wallet_mapping PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME wallet_mapping COMMAND test_wallet_mapping)
+    # Wallet tail C: passworded mnemonic import, wallet creation UI,
+    # collectible transfer. Offline only (fake hooks/signer).
+    add_executable(test_wallet_create tests/test_wallet_create.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp src/ui/kit.cpp
+                   src/ui/qr.cpp src/tdlib_client.cpp src/api/managers.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp)
+    target_include_directories(test_wallet_create PRIVATE src)
+    target_compile_options(test_wallet_create PRIVATE -Wall -Wextra)
+    target_link_libraries(test_wallet_create PRIVATE cui::cui
+                          OpenSSL::Crypto)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_wallet_create PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME wallet_create COMMAND test_wallet_create)
+    # Wallet tail B: persistent send journal + live fee quote.
+    # Offline, temp dir only; no real TON is ever sent.
+    add_executable(test_wallet_journal tests/test_wallet_journal.cpp
+                   src/ui/wallet.cpp src/wallet/wallet.cpp
+                   src/wallet/wallet_mapping.cpp src/ui/kit.cpp
+                   src/ui/qr.cpp src/tdlib_client.cpp src/api/managers.cpp
+                   src/wallet/cell.cpp src/wallet/boc_build.cpp
+                   src/wallet/boc.cpp src/wallet/mnemonic.cpp
+                   src/wallet/journal.cpp src/wallet/toncenter.cpp
+                   src/wallet/signer.cpp src/wallet/wallet_signer.cpp)
+    target_include_directories(test_wallet_journal PRIVATE src)
+    target_compile_options(test_wallet_journal PRIVATE -Wall -Wextra)
+    target_link_libraries(test_wallet_journal PRIVATE cui::cui
+                          OpenSSL::Crypto)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_wallet_journal PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME wallet_journal COMMAND test_wallet_journal)
 
     add_executable(test_news tests/test_news.cpp
                    src/news/news_model.cpp src/news/news_requests.cpp

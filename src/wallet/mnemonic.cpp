@@ -175,6 +175,16 @@ bool validateMnemonic(const std::vector<std::string> &words,
     return isBasicSeed(entropy);
 }
 
+bool mnemonicNeedsPassword(const std::vector<std::string> &words) {
+    if (words.size() != kTonMnemonicWordCount) return false;
+    for (const std::string &word : words) {
+        if (!isWordlistWord(word)) return false;
+    }
+    SecureBytes passless;
+    if (!mnemonicToEntropy(words, "", passless)) return false;
+    return isPasswordSeed(passless) && !isBasicSeed(passless);
+}
+
 std::vector<bool> detectPhraseMatch(
     const std::vector<std::string> &expected,
     const std::vector<std::string> &entered) {

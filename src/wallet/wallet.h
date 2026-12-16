@@ -54,21 +54,51 @@ enum class DeviceMode {
 struct TxItem {
     std::string id;
     bool incoming = false;
+    // Always a magnitude; `incoming` carries the direction (the
+    // signed TDLib amount is split by wallet_mapping.cpp).
     int64_t amountNano = 0;
     int64_t feeNano = 0;
-    std::string date;
+    std::string date;  // "YYYY-MM-DD HH:MM" local, "" when unknown
     std::string comment;
-    std::string address;
-    std::string status;
+    std::string address;  // peer address, "" when none
+    std::string status;   // "Success" / "Failed" / "Pending" / ...
     bool isCollectible = false;
     std::string giftName;
+    // Mapped from tonWalletTransaction (td_api.tl:2718); empty/0/false
+    // for mock and journal rows.
+    std::string title;  // human label, e.g. "Gift purchased"
+    std::string kind;   // raw TDLib type, e.g.
+                        // "tonWalletTransactionTypeTransfer"
+    int64_t dateUnix = 0;
+    int64_t peerUserId = 0;  // 0 = unknown
+    std::string peerDomain;
+    bool isSuspectedSpam = false;
+    bool isGasless = false;
+    bool commentEncrypted = false;
+    std::string txHash;      // from tonWalletTransactionStateSucceeded
+    std::string nftAddress;  // NFT/gift rows only
 };
 
 struct Collectible {
     std::string name;
-    std::string kind;
+    std::string kind;  // "TelegramGift" / "NFT" / mock kinds
     std::string address;
     bool onSale = false;
+    // Mapped from tonNft (td_api.tl:2572); empty/0 for mock rows.
+    std::string description;
+    std::string collectionAddress;  // "" when unknown
+    std::string ownerAddress;
+    std::string index;  // index within the collection (decimal)
+    std::string attributes;  // "trait: value; ..." joined
+    int64_t salePriceNano = 0;  // gift resale gram_amount, 0 = none
+    // Image/thumbnail are photoSize objects: file id + local path
+    // (path empty until TDLib downloads the file) + dimensions.
+    int32_t imageFileId = 0;
+    std::string imageLocalPath;
+    int32_t imageWidth = 0;
+    int32_t imageHeight = 0;
+    int32_t thumbnailFileId = 0;
+    std::string thumbnailLocalPath;
 };
 
 struct WalletState {

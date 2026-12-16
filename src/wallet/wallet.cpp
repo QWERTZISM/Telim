@@ -179,6 +179,11 @@ WalletState mockWalletState() {
             .status = "Success",
             .isCollectible = false,
             .giftName = "",
+            .title = "",
+            .kind = "",
+            .peerDomain = "",
+            .txHash = "",
+            .nftAddress = "",
         },
         TxItem{
             .id = "mock-tx-2",
@@ -193,6 +198,11 @@ WalletState mockWalletState() {
             .status = "Success",
             .isCollectible = false,
             .giftName = "",
+            .title = "",
+            .kind = "",
+            .peerDomain = "",
+            .txHash = "",
+            .nftAddress = "",
         },
         TxItem{
             .id = "mock-tx-3",
@@ -207,6 +217,11 @@ WalletState mockWalletState() {
             .status = "Success",
             .isCollectible = true,
             .giftName = "Mock Plush Pepe",
+            .title = "",
+            .kind = "",
+            .peerDomain = "",
+            .txHash = "",
+            .nftAddress = "",
         },
     };
     state.collectibles = {
@@ -217,6 +232,13 @@ WalletState mockWalletState() {
                 "0:000000000000000000000000000000000000000000000000000000"
                 "00000000aa",
             .onSale = false,
+            .description = "",
+            .collectionAddress = "",
+            .ownerAddress = "",
+            .index = "",
+            .attributes = "",
+            .imageLocalPath = "",
+            .thumbnailLocalPath = "",
         },
         Collectible{
             .name = "Mock +1 555 0100",
@@ -225,6 +247,13 @@ WalletState mockWalletState() {
                 "0:000000000000000000000000000000000000000000000000000000"
                 "00000000bb",
             .onSale = true,
+            .description = "",
+            .collectionAddress = "",
+            .ownerAddress = "",
+            .index = "",
+            .attributes = "",
+            .imageLocalPath = "",
+            .thumbnailLocalPath = "",
         },
     };
     return state;

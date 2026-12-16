@@ -25,10 +25,18 @@
 //     "TON fast seed version", 1, 64)[0] == 1 on the passless entropy.
 //     (390 = max(1, floor(100000 / 256)).)
 //
-// What is NOT verified here and is therefore NOT claimed: nothing in
-// this file is UNVERIFIED — every parameter above was checked against
-// a primary source and a test vector. See signer.h for the wallet
-// address derivation, which is verified the same way.
+// Passworded phrases (wallet tail C): the password is the HMAC
+// *message* above (empty string when there is none) — there is no
+// separate salt variant. A phrase "needs" a password exactly when
+// its passless entropy passes the password-marker check and fails
+// the basic-seed check; with the right password the basic-seed
+// check passes on the passworded entropy. No published passworded
+// vector was present in the review note/fixtures, so
+// tests/test_wallet_create.cpp carries a vector computed
+// independently in Python (hashlib HMAC/PBKDF2) from the documented
+// algorithm above: phrase + password -> entropy/seed hex must match
+// this implementation byte for byte. See signer.h for the wallet
+// address derivation, verified the same way as the seed.
 
 #pragma once
 
@@ -94,6 +102,14 @@ inline constexpr size_t kTonSeedSize = 64;
 [[nodiscard]] bool validateMnemonic(
     const std::vector<std::string> &words,
     const std::string &password = "");
+
+// True when the phrase is password-protected: the passless entropy
+// passes the password-marker check ("TON fast seed version", 1
+// iteration, first byte 1) and fails the basic-seed check. The
+// import UI uses this to ask for the phrase password instead of
+// reporting a generic invalid phrase. False for malformed phrases.
+[[nodiscard]] bool mnemonicNeedsPassword(
+    const std::vector<std::string> &words);
 
 // Phrase-match detection (review note: DetectPhraseMatch). For import
 // and backup-quiz flows: returns, for each entered word, whether it
