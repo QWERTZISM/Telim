@@ -605,4 +605,45 @@ uint64_t hashMix(uint64_t h, int64_t v) {
     return h;
 }
 
+uint64_t windowFingerprint(const data::Chat &chat) {
+    std::hash<std::string> sh;
+    uint64_t h = 1469598103934665603ULL;
+    auto mix = [&h](uint64_t v) {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    };
+    mix((uint64_t)chat.id);
+    mix((uint64_t)(uintptr_t)chat.messages.data());
+    mix((uint64_t)chat.messages.size());
+    for (const data::Message &m : chat.messages) {
+        mix((uint64_t)m.id);
+        mix((uint64_t)m.date);
+        mix((uint64_t)m.senderId);
+        mix((uint64_t)m.replyToId);
+        mix((uint64_t)m.mediaAlbumId);
+        mix((uint64_t)((m.mine ? 1 : 0) | (m.edited ? 2 : 0) |
+                       ((int)m.status << 2)));
+        mix(sh(m.text));
+        mix(sh(m.media.caption));
+        if (!m.failError.empty()) mix(sh(m.failError));
+        if (!m.forwardedFrom.empty()) mix(sh(m.forwardedFrom));
+        for (const data::Message::Reaction &r : m.reactions) {
+            mix(sh(r.emoji));
+            mix((uint64_t)(r.count * 2 + (r.mine ? 1 : 0)));
+        }
+    }
+    return h;
+}
+
+bool RowCacheGate::needsRebuild(const data::Chat &chat, uint64_t extraKey) {
+    uint64_t fp = windowFingerprint(chat);
+    if (valid && chatId == chat.id && fingerprint == fp && extra == extraKey)
+        return false;
+    chatId = chat.id;
+    fingerprint = fp;
+    extra = extraKey;
+    valid = true;
+    rebuilds++;
+    return true;
+}
+
 }  // namespace telim::history_list

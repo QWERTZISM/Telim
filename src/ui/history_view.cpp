@@ -87,6 +87,12 @@ struct Row {
 
 struct Cache {
     std::unordered_map<int64_t, RowLayout> layouts;
+    // Rows derived from the loaded window, rebuilt only when the gate
+    // says the window (or the unread bar / local day / scale) changed.
+    hl::RowCacheGate gate;
+    std::vector<MessageView> views;
+    std::vector<Row> rows;
+    std::vector<int64_t> messageOrder;
     std::vector<Cmd> frame;  // this frame's draw list (canvas-relative)
     cui_id wheelId = 0;
 };
@@ -304,6 +310,7 @@ struct LayoutInput {
     HistoryState *state = nullptr;
     cui_ctx *ui = nullptr;
     Palette pal;
+    float scale = 1;         // UI scale: text metrics change with it
 };
 
 uint64_t rowSignature(const LayoutInput &in) {
@@ -311,6 +318,7 @@ uint64_t rowSignature(const LayoutInput &in) {
     h = hl::hashMix(h, (int64_t)in.row->kind);
     h = hl::hashMix(h, (int64_t)std::lround(in.width));
     h = hl::hashMix(h, (int64_t)in.pal.dark);
+    h = hl::hashMix(h, (int64_t)std::lround(in.scale * 100));
     h = hl::hashMix(h, in.row->label);
     for (int vi : in.row->views) {
         const MessageView &v = (*in.views)[vi];
@@ -872,6 +880,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
         view.seenNewestId = 0;
         view.menuMessageId = 0;
         cache.layouts.clear();
+        cache.gate.invalidate();
         hl::selectionClear(state.selection);
         state.jump = hl::JumpState{};
         if (view.unreadBarAfter != 0) {
@@ -881,76 +890,88 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
         }
     }
 
-    // ---- rows
-    std::vector<MessageView> views = buildMessageViews(chat);
-    std::vector<Row> rows;
-    rows.reserve(views.size() + 8);
-    std::vector<int64_t> messageOrder;
-    messageOrder.reserve(views.size());
-    int lastDateRow = -1;
-    bool unreadPlaced = false;
-    for (size_t i = 0; i < views.size(); i++) {
-        const MessageView &v = views[i];
-        const data::Message &m = *v.message;
-        messageOrder.push_back(m.id);
-        if (v.showDateDivider) {
-            Row d;
-            d.kind = Row::Date;
-            d.key = dateRowKey(dayOf(m.date));
-            d.label = pillLabel(m.date);
-            lastDateRow = (int)rows.size();
-            d.dayLabelRow = lastDateRow;
-            rows.push_back(std::move(d));
-        }
-        if (!unreadPlaced && view.unreadBarAfter != 0 && m.id == view.unreadBarAfter) {
-            // Inside an album: the bar goes above the whole album.
-            if (m.mediaAlbumId != 0 && !rows.empty() &&
-                rows.back().kind == Row::Message &&
-                views[rows.back().views.back()].message->mediaAlbumId ==
-                    m.mediaAlbumId) {
-                Row u;
-                u.kind = Row::Unread;
-                u.key = kUnreadRowKey;
-                u.label = "Unread messages";
-                u.dayLabelRow = lastDateRow;
-                rows.insert(rows.end() - 1, std::move(u));
-                unreadPlaced = true;
+    // ---- rows (cached: rebuilt only when the loaded window, the
+    // unread bar, the local day or the UI scale change — never per frame)
+    std::vector<MessageView> &views = cache.views;
+    std::vector<Row> &rows = cache.rows;
+    std::vector<int64_t> &messageOrder = cache.messageOrder;
+    const float uiScale = cui_dpi_scale(ui);
+    {
+        uint64_t extra = hl::hashMix(0, view.unreadBarAfter);
+        extra = hl::hashMix(extra, (int64_t)dayOf((int64_t)std::time(nullptr)));
+        extra = hl::hashMix(extra, (int64_t)std::lround(uiScale * 100));
+        if (cache.gate.needsRebuild(chat, extra)) {
+            views = buildMessageViews(chat);
+            rows.clear();
+            rows.reserve(views.size() + 8);
+            messageOrder.clear();
+            messageOrder.reserve(views.size());
+            int lastDateRow = -1;
+            bool unreadPlaced = false;
+            for (size_t i = 0; i < views.size(); i++) {
+                const MessageView &v = views[i];
+                const data::Message &m = *v.message;
+                messageOrder.push_back(m.id);
+                if (v.showDateDivider) {
+                    Row d;
+                    d.kind = Row::Date;
+                    d.key = dateRowKey(dayOf(m.date));
+                    d.label = pillLabel(m.date);
+                    lastDateRow = (int)rows.size();
+                    d.dayLabelRow = lastDateRow;
+                    rows.push_back(std::move(d));
+                }
+                if (!unreadPlaced && view.unreadBarAfter != 0 && m.id == view.unreadBarAfter) {
+                    // Inside an album: the bar goes above the whole album.
+                    if (m.mediaAlbumId != 0 && !rows.empty() &&
+                        rows.back().kind == Row::Message &&
+                        views[rows.back().views.back()].message->mediaAlbumId ==
+                            m.mediaAlbumId) {
+                        Row u;
+                        u.kind = Row::Unread;
+                        u.key = kUnreadRowKey;
+                        u.label = "Unread messages";
+                        u.dayLabelRow = lastDateRow;
+                        rows.insert(rows.end() - 1, std::move(u));
+                        unreadPlaced = true;
+                    }
+                }
+                if (!unreadPlaced && view.unreadBarAfter != 0 && m.id == view.unreadBarAfter) {
+                    Row u;
+                    u.kind = Row::Unread;
+                    u.key = kUnreadRowKey;
+                    u.label = "Unread messages";
+                    u.dayLabelRow = lastDateRow;
+                    rows.push_back(std::move(u));
+                    unreadPlaced = true;
+                }
+                // Album: extend the previous message row when this message
+                // continues its album (same album id, same sender, no divider).
+                if (m.mediaAlbumId != 0 && !v.showDateDivider && !rows.empty() &&
+                    rows.back().kind == Row::Message) {
+                    const MessageView &pv = views[rows.back().views.back()];
+                    if (pv.message->mediaAlbumId == m.mediaAlbumId &&
+                        pv.message->senderId == m.senderId &&
+                        pv.message->mine == m.mine && rows.back().views.size() < 10) {
+                        rows.back().views.push_back((int)i);
+                        continue;
+                    }
+                }
+                Row r;
+                r.kind = Row::Message;
+                r.key = m.id;
+                r.views.push_back((int)i);
+                r.dayLabelRow = lastDateRow;
+                rows.push_back(std::move(r));
             }
+            // Album rows: grouping flags come from the last item of the row.
+            std::vector<int64_t> keys;
+            keys.reserve(rows.size());
+            for (const Row &r : rows) keys.push_back(r.key);
+            view.list.setKeys(keys);
+            hl::selectionPrune(state.selection, messageOrder);
         }
-        if (!unreadPlaced && view.unreadBarAfter != 0 && m.id == view.unreadBarAfter) {
-            Row u;
-            u.kind = Row::Unread;
-            u.key = kUnreadRowKey;
-            u.label = "Unread messages";
-            u.dayLabelRow = lastDateRow;
-            rows.push_back(std::move(u));
-            unreadPlaced = true;
-        }
-        // Album: extend the previous message row when this message
-        // continues its album (same album id, same sender, no divider).
-        if (m.mediaAlbumId != 0 && !v.showDateDivider && !rows.empty() &&
-            rows.back().kind == Row::Message) {
-            const MessageView &pv = views[rows.back().views.back()];
-            if (pv.message->mediaAlbumId == m.mediaAlbumId &&
-                pv.message->senderId == m.senderId &&
-                pv.message->mine == m.mine && rows.back().views.size() < 10) {
-                rows.back().views.push_back((int)i);
-                continue;
-            }
-        }
-        Row r;
-        r.kind = Row::Message;
-        r.key = m.id;
-        r.views.push_back((int)i);
-        r.dayLabelRow = lastDateRow;
-        rows.push_back(std::move(r));
     }
-    // Album rows: grouping flags come from the last item of the row.
-    std::vector<int64_t> keys;
-    keys.reserve(rows.size());
-    for (const Row &r : rows) keys.push_back(r.key);
-    view.list.setKeys(keys);
-    hl::selectionPrune(state.selection, messageOrder);
 
     // ---- canvas (rect = last frame's layout)
     PaintArgs args{&cache};
@@ -1001,6 +1022,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
     base.state = &state;
     base.ui = ui;
     base.pal = pal;
+    base.scale = uiScale;
     auto measureRow = [&](int idx) -> RowLayout & {
         LayoutInput in = base;
         in.row = &rows[idx];

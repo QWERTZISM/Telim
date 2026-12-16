@@ -572,6 +572,84 @@ int main() {
         CHECK(!has(legacy, telim::menu::MenuAction::kSelect));
     }
 
+    // ------------------------------------------- row cache (performance)
+    // The view rebuilds its rows from the whole window only when the
+    // gate fires: a still window (any number of frames) never does.
+    {
+        telim::data::Chat c;
+        c.id = 77;
+        c.messages.reserve(4000);  // keep storage stable for the test
+        for (int i = 1; i <= 3000; i++) {
+            telim::data::Message m;
+            m.id = i;
+            m.chatId = 77;
+            m.senderId = i % 3;
+            m.date = 1700000000 + i * 60;
+            m.text = "message " + std::to_string(i);
+            c.messages.push_back(m);
+        }
+        hl::RowCacheGate g;
+        CHECK(g.needsRebuild(c, 1));    // first frame builds
+        for (int f = 0; f < 120; f++)   // two seconds of frames
+            CHECK(!g.needsRebuild(c, 1));
+        CHECK(g.rebuilds == 1);
+        // An edit (text), a status change, a reaction, a caption each
+        // invalidate exactly once.
+        c.messages[1500].text = "edited";
+        CHECK(g.needsRebuild(c, 1));
+        CHECK(!g.needsRebuild(c, 1));
+        c.messages[10].status = telim::data::Message::Status::Read;
+        CHECK(g.needsRebuild(c, 1));
+        c.messages[20].reactions.push_back({"\xF0\x9F\x91\x8D", 1, true});
+        CHECK(g.needsRebuild(c, 1));
+        c.messages[20].reactions[0].count = 2;
+        CHECK(g.needsRebuild(c, 1));
+        c.messages[30].media.caption = "cap";
+        CHECK(g.needsRebuild(c, 1));
+        c.messages[40].edited = true;
+        CHECK(g.needsRebuild(c, 1));
+        // Window changes: a new message, an older page (prepend), a
+        // trimmed front.
+        telim::data::Message nm;
+        nm.id = 3001;
+        nm.date = 1800000000;
+        c.messages.push_back(nm);
+        CHECK(g.needsRebuild(c, 1));
+        c.messages.insert(c.messages.begin(), telim::data::Message{});
+        c.messages.front().id = -5;
+        CHECK(g.needsRebuild(c, 1));
+        c.messages.erase(c.messages.begin());
+        CHECK(g.needsRebuild(c, 1));
+        CHECK(!g.needsRebuild(c, 1));
+        // Media download progress does not rebuild rows (the per-row
+        // layout signature covers it).
+        c.messages[50].media.downloadedSize = 1234;
+        CHECK(!g.needsRebuild(c, 1));
+        // Outside inputs (unread bar, day, scale) and an explicit
+        // invalidation (chat switch) rebuild.
+        CHECK(g.needsRebuild(c, 2));
+        g.invalidate();
+        CHECK(g.needsRebuild(c, 2));
+        // Another chat with identical messages is still a rebuild.
+        telim::data::Chat d = c;
+        d.id = 78;
+        CHECK(g.needsRebuild(d, 2));
+        // Reallocated storage (views hold pointers) rebuilds.
+        telim::data::Chat e;
+        e.id = 78;
+        e.messages = d.messages;
+        CHECK(e.messages.data() != d.messages.data());
+        CHECK(g.needsRebuild(e, 2));
+        // Cheap enough to run every frame on a full window.
+        auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 60; f++) (void)hl::windowFingerprint(c);
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count() / 60;
+        std::printf("row cache: fingerprint of %zu messages %.3f ms\n",
+                    c.messages.size(), ms);
+        CHECK(ms < 5.0);
+    }
+
     std::printf("history_core: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

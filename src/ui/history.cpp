@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <unordered_map>
 
 #include <cui/cui_icons.h>
 
@@ -118,6 +119,11 @@ const data::Message *findMessageInWindow(const data::Chat &chat,
 std::vector<MessageView> buildMessageViews(const data::Chat &chat) {
     std::vector<MessageView> views;
     views.reserve(chat.messages.size());
+    // Reply targets by id: one pass, so the build stays O(window)
+    // instead of a window scan per reply.
+    std::unordered_map<int64_t, const data::Message *> byId;
+    byId.reserve(chat.messages.size());
+    for (const data::Message &m : chat.messages) byId.emplace(m.id, &m);
     const data::Message *prev = nullptr;
     long prevDay = 0;
     for (size_t i = 0; i < chat.messages.size(); i++) {
@@ -148,7 +154,8 @@ std::vector<MessageView> buildMessageViews(const data::Chat &chat) {
         // quoted message is not loaded — leaves replyTo null and the
         // quote empty rather than inventing text).
         if (m.replyToId != 0) {
-            v.replyTo = findMessageInWindow(chat, m.replyToId);
+            auto it = byId.find(m.replyToId);
+            v.replyTo = it != byId.end() ? it->second : nullptr;
             if (v.replyTo) v.replyQuote = v.replyTo->text;
         }
         // Forwarded-from / edited / reactions now come from the model

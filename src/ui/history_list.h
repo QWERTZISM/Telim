@@ -272,4 +272,31 @@ std::vector<float> waveformBars(const std::vector<uint8_t> &samples,
 uint64_t hashMix(uint64_t h, const std::string &s);
 uint64_t hashMix(uint64_t h, int64_t v);
 
+// ---- row cache gate
+// The history view derives its rows (date pills, unread bar, albums,
+// sender groups, reply quotes) from the whole loaded window — up to
+// kMaxMessages. Rebuilding them every frame costs O(window) string
+// work, so the view keeps them and rebuilds only when this fingerprint
+// changes. It covers everything rows and message views read: message
+// ids and order, dates, senders, album ids, reply targets, text and
+// captions (edits), status, reactions, forwards, and the vector's
+// storage (views hold pointers into it). Media download progress and
+// thumbnails are read through those pointers at layout time and are
+// covered by the per-row signature instead.
+uint64_t windowFingerprint(const data::Chat &chat);
+
+// Decides when cached rows are stale. `extra` carries the inputs that
+// are not in the chat (the unread-bar anchor, the local day for
+// "Today" labels, the UI scale).
+struct RowCacheGate {
+    int64_t chatId = 0;
+    uint64_t fingerprint = 0;
+    uint64_t extra = 0;
+    bool valid = false;
+    int rebuilds = 0;  // how many times the rows were rebuilt (tests)
+    // True when the caller must rebuild; records the new key.
+    bool needsRebuild(const data::Chat &chat, uint64_t extraKey);
+    void invalidate() { valid = false; }
+};
+
 }  // namespace telim::history_list
