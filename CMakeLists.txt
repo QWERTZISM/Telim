@@ -93,7 +93,7 @@ target_link_libraries(telim PRIVATE ZLIB::ZLIB)
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
                src/ui/dialogs.cpp src/ui/chat_actions.cpp
-               src/ui/history.cpp
+               src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp
                src/ui/chat_helpers.cpp
                src/ui/completion.cpp
                src/ui/menu.cpp
@@ -244,7 +244,7 @@ if(BUILD_TESTING)
     add_test(NAME login_shell COMMAND test_login_shell)
 
     add_executable(test_dialogs_history tests/test_dialogs_history.cpp
-                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/history.cpp
+                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp
                    src/ui/menu.cpp src/ui/chat_helpers.cpp
                    src/ui/completion.cpp src/ui/inline_bots.cpp
                    src/ui/boxes/peer_list_box.cpp
@@ -328,7 +328,7 @@ if(BUILD_TESTING)
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
-                   src/ui/info_stats.cpp src/ui/history.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
@@ -445,7 +445,7 @@ if(BUILD_TESTING)
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
-                   src/ui/info_stats.cpp src/ui/history.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
@@ -602,7 +602,7 @@ if(BUILD_TESTING)
     add_executable(test_completion tests/test_completion.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
@@ -675,7 +675,7 @@ if(BUILD_TESTING)
     add_executable(test_boxes_a tests/test_boxes_a.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp

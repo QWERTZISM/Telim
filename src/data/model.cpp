@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <random>
+#include <set>
 
 #include "tdlib_client.h"
 
@@ -151,6 +152,11 @@ Session::Session() { limits_.options = &options_; }
 const Peer *Session::peer(int64_t id) const {
     auto it = peers_.find(id);
     return it == peers_.end() ? nullptr : &it->second;
+}
+
+void Session::upsertPeer(const Peer &peer) {
+    if (peer.id == 0) return;
+    peers_[peer.id] = peer;
 }
 
 std::vector<Peer> Session::peers() const {
@@ -807,6 +813,7 @@ Message Session::messageFromTl(const Json &m) {
     out.kind = content ? content->tdType() : "";
     if (content) parseMedia(out, *content);
     out.date = fieldInt(m, "date");
+    out.mediaAlbumId = fieldInt(m, "media_album_id");
     const Json *reply = m.find("reply_to");
     if (reply && reply->isObject() &&
         reply->tdType() == "messageReplyToMessage")
@@ -1003,6 +1010,17 @@ void Session::applyNewMessage(const Json &message, bool chatOpen) {
     }
     for (const Message &ex : c->messages)
         if (ex.id != 0 && ex.id == m.id) return;  // duplicate delivery
+    if (!c->historyAtEnd && !m.mine) {
+        // The window shows an older slice (after a jump): appending the
+        // new message would leave a hole between the slice and it. The
+        // chat row still updates; the message is paged in on the way
+        // back down (jump-to-bottom / newer pages).
+        updateLastFromMessage(*c, m);
+        c->lastMessageId = m.id;
+        if (!chatOpen) c->unread++;
+        bus_.publish(Event{EventType::MessageAdded, chatId, m.id, 0, ""});
+        return;
+    }
     if ((int)c->messages.size() >= kMaxMessages) c->messages.erase(c->messages.begin());
     c->messages.push_back(m);
     updateLastFromMessage(*c, m);
@@ -1163,8 +1181,83 @@ void Session::applyHistoryPage(int64_t chatId, const Json &messages) {
     for (auto rit = messages.arr.rbegin(); rit != messages.arr.rend(); ++rit)
         c->messages.push_back(messageFromTl(*rit));
     c->historyLoaded = true;
+    c->historyAtEnd = true;
+    c->historyAtStart = c->messages.empty();
+    c->historyPageSerial++;
     if (!c->messages.empty()) updateLastFromMessage(*c, c->messages.back());
     bus_.publish(Event{EventType::MessageAdded, chatId, 0, 0, ""});
+}
+
+void Session::mergeHistoryMessages(int64_t chatId, std::vector<Message> page,
+                                   HistoryDir dir) {
+    Chat *c = findChat(chatId);
+    if (!c) return;
+    for (Message &m : page) m.chatId = chatId;
+    std::set<int64_t> have;
+    for (const Message &m : c->messages)
+        if (m.id != 0) have.insert(m.id);
+    bool overlaps = false;
+    for (const Message &m : page)
+        if (have.count(m.id)) overlaps = true;
+    if (dir == HistoryDir::Latest) {
+        c->messages.erase(
+            std::remove_if(c->messages.begin(), c->messages.end(),
+                           [](const Message &m) { return m.id > 0; }),
+            c->messages.end());
+        have.clear();
+        c->historyAtStart = page.empty();
+        c->historyAtEnd = true;
+    } else if (dir == HistoryDir::Around && !overlaps) {
+        // A jump far from the loaded slice: the page becomes the window.
+        c->messages.clear();
+        have.clear();
+        c->historyAtStart = false;
+        c->historyAtEnd = false;
+    }
+    size_t added = 0;
+    for (Message &m : page) {
+        if (m.id == 0 || have.count(m.id)) continue;
+        have.insert(m.id);
+        c->messages.push_back(std::move(m));
+        added++;
+    }
+    // Server messages by id; local echoes (temp ids <= 0) after them in
+    // their original order.
+    std::stable_sort(c->messages.begin(), c->messages.end(),
+                     [](const Message &a, const Message &b) {
+                         bool ea = a.id <= 0, eb = b.id <= 0;
+                         if (ea != eb) return !ea;
+                         if (ea) return false;
+                         return a.id < b.id;
+                     });
+    if (dir == HistoryDir::Older && added == 0) c->historyAtStart = true;
+    if (dir == HistoryDir::Newer && added == 0) c->historyAtEnd = true;
+    if (c->lastMessageId != 0)
+        for (const Message &m : c->messages)
+            if (m.id == c->lastMessageId) c->historyAtEnd = true;
+    // Window cap: trim the side away from the load.
+    int over = (int)c->messages.size() - kMaxMessages;
+    if (over > 0) {
+        if (dir == HistoryDir::Older) {
+            c->messages.erase(c->messages.end() - over, c->messages.end());
+            c->historyAtEnd = false;
+        } else {
+            c->messages.erase(c->messages.begin(), c->messages.begin() + over);
+            c->historyAtStart = false;
+        }
+    }
+    c->historyLoaded = true;
+    c->historyPageSerial++;
+    bus_.publish(Event{EventType::MessageAdded, chatId, 0, 0, ""});
+}
+
+void Session::mergeHistoryPage(int64_t chatId, const Json &messages,
+                               HistoryDir dir) {
+    std::vector<Message> page;
+    if (messages.isArray())
+        for (const Json &m : messages.arr)
+            if (m.isObject()) page.push_back(messageFromTl(m));
+    mergeHistoryMessages(chatId, std::move(page), dir);
 }
 
 void Session::addMessage(int64_t chatId, Message m) {

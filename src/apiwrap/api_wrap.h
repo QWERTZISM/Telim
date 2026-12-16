@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -318,6 +319,21 @@ public:
 
     // --- history --------------------------------------------------------
     int64_t requestHistory(int64_t chatId, int64_t fromMessageId, int limit);
+    // Batch 2 paging: getChatHistory with an explicit offset; the page
+    // is merged into the window (Session::mergeHistoryPage) in the
+    // given direction (0 = older, 1 = newer, 2 = around a message).
+    int64_t requestHistoryPage(int64_t chatId, int64_t fromMessageId,
+                               int32_t offset, int32_t limit, int direction);
+    // getMessageLink responses (batch 2, "Copy message link"): the
+    // `messageLink` / `error` frame whose @extra matches a request made
+    // through trackMessageLink lands here; the UI polls takeMessageLink.
+    void trackMessageLink(int64_t extra) { messageLinkExtras_.insert(extra); }
+    struct MessageLinkResult {
+        bool ready = false;
+        bool ok = false;
+        std::string link;  // link on success, error text otherwise
+    };
+    MessageLinkResult takeMessageLink();
     int64_t requestMessage(int64_t chatId, int64_t messageId);
     int64_t getChatMessageByDate(int64_t chatId, int32_t date);
     int64_t searchChatMessages(int64_t chatId, const std::string &query,
@@ -434,6 +450,9 @@ public:
                                       const std::string &blockList);
 
 private:
+    std::set<int64_t> messageLinkExtras_;
+    MessageLinkResult messageLinkResult_;
+
     // --- request plumbing ------------------------------------------------
     Json sendOptions(const SendOptions &opts, int32_t sendingId);
     Json formattedText(const std::string &text);

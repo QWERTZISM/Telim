@@ -293,6 +293,7 @@ struct ShareState {
     bool open = false;
     int64_t fromChatId = 0;
     int64_t messageId = 0;  // 0 = share a link/text instead (not used yet)
+    std::vector<int64_t> messageIds;  // batch 2: multi-select forward
     boxes::PeerListBoxState peers;
     char comment[1025] = "";
     bool sendCopy = false;      // drop sender names (forward copy)
@@ -600,6 +601,7 @@ struct DeleteMessageState {
     bool open = false;
     int64_t chatId = 0;
     int64_t messageId = 0;
+    std::vector<int64_t> messageIds;  // batch 2: multi-select delete
     bool mine = false;
     bool revoke = true;  // delete for everyone (only meaningful when mine
                          // or an admin; the caller sets the default)

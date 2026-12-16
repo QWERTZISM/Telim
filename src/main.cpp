@@ -165,6 +165,7 @@ void addMockChat(int64_t id, const char *title, const char *kind,
     c.pinned = pinned;
     c.typing = typing;
     c.historyLoaded = true;
+    c.historyAtStart = true;  // the whole mock history is in the window
     // Mock chats carry a reportable photo so the chat-menu
     // "Report photo" entry is reachable offline (labelled MOCK in-box).
     c.canBeReported = std::string(kind) != "Saved";
@@ -257,6 +258,215 @@ telim::data::Message mockMediaMsg(int64_t id, const char *kind,
                           ? std::string()
                           : " " + m.media.caption);
     return m;
+}
+
+// ---------------------------------------------------------------- batch 2 mock
+// History-core mock data (batch 2): a group chat in the shape of the
+// Fluid reference (senders with avatars and names, an album, a voice
+// note, reactions, a reply, a pinned message) on top of a long history
+// that lives in a mock "server" archive. Only the newest page is in the
+// Session window at start; older / newer / around pages are served
+// from the archive through the same Session merge path the live
+// getChatHistory responses use, so paging, anchoring and jumps are
+// exercised offline. The other mock chats hold their whole (short)
+// history in the window (historyAtStart), so they never page.
+constexpr int64_t kMockWeekendClub = -12;
+std::string g_debugHistoryCore;  // TELIM_DEBUG_HISTORY_CORE (mock)
+int g_debugHistoryFrames = 0;
+constexpr int64_t kMockPinnedId = 40;  // old message, not in the window
+std::map<int64_t, std::vector<telim::data::Message>> g_mockArchive;
+
+void mockArchiveSync(int64_t chatId) {
+    // Fold window messages the archive does not know (mock sends,
+    // forwards) into it, so a later page does not lose them.
+    const telim::data::Chat *c = g_session.chat(chatId);
+    if (!c) return;
+    std::vector<telim::data::Message> &arc = g_mockArchive[chatId];
+    for (const telim::data::Message &m : c->messages) {
+        if (m.id <= 0) continue;
+        bool known = false;
+        for (telim::data::Message &a : arc)
+            if (a.id == m.id) {
+                a = m;  // edits, reactions, status
+                known = true;
+                break;
+            }
+        if (!known) arc.push_back(m);
+    }
+    std::sort(arc.begin(), arc.end(),
+              [](const telim::data::Message &a, const telim::data::Message &b) {
+                  return a.id < b.id;
+              });
+}
+
+// Serve one getChatHistory-shaped page from the archive: messages with
+// id <= from (newest first in TDLib; order does not matter for the
+// merge), shifted by a negative offset toward newer messages.
+std::vector<telim::data::Message> mockHistoryPage(int64_t chatId,
+                                                  int64_t fromId,
+                                                  int32_t offset,
+                                                  int32_t limit) {
+    std::vector<telim::data::Message> out;
+    auto it = g_mockArchive.find(chatId);
+    if (it == g_mockArchive.end() || limit <= 0) return out;
+    const std::vector<telim::data::Message> &arc = it->second;
+    int n = (int)arc.size();
+    // Index of the newest message with id <= fromId (fromId 0 = newest).
+    int pos = n - 1;
+    if (fromId != 0) {
+        pos = -1;
+        for (int i = 0; i < n; i++)
+            if (arc[i].id <= fromId) pos = i;
+        if (pos < 0) return out;
+    }
+    int hi = std::min(n - 1, pos - offset);  // offset <= 0 adds newer
+    int lo = std::max(0, hi - limit + 1);
+    for (int i = lo; i <= hi; i++) out.push_back(arc[i]);
+    return out;
+}
+
+void seedMockHistoryCore() {
+    using telim::data::Message;
+    using telim::data::Peer;
+    g_mockArchive.clear();
+    auto peer = [](int64_t id, const char *name) {
+        Peer p;
+        p.id = id;
+        p.name = name;
+        g_session.upsertPeer(p);
+    };
+    peer(101, "Alex Morgan");
+    peer(102, "Maya Patel");
+    peer(103, "Emma Wilson");
+    peer(104, "Oliver James");
+    peer(105, "Mum");
+    peer(106, "Dad");
+    // Family Group: real senders, so names and avatars render.
+    if (telim::data::Chat *fam = g_session.chat(-3)) {
+        for (Message &m : fam->messages)
+            if (!m.mine) m.senderId = m.id == 1 ? 105 : 106;
+    }
+    if (telim::data::Chat *dt = g_session.chat(-6)) {
+        for (Message &m : dt->messages)
+            if (!m.mine) m.senderId = m.id == 1 ? 103 : 104;
+    }
+
+    std::vector<Message> all;
+    auto msg = [&](int64_t id, int64_t sender, const std::string &text,
+                   int64_t date) {
+        Message m;
+        m.id = id;
+        m.chatId = kMockWeekendClub;
+        m.senderId = sender;
+        m.mine = sender == 0;
+        m.text = text;
+        m.date = date;
+        m.status = Message::Status::Read;
+        return m;
+    };
+    // Long history: 600 older messages over the last three weeks.
+    static const char *kLines[] = {
+        "Anyone up for climbing on Thursday?",
+        "I can bring the van this time",
+        "Booked the court for 7pm",
+        "Who has the speaker?",
+        "Running late, start without me",
+        "That trail was brutal but worth it",
+        "Pics from Saturday are in the album",
+        "Next weekend works for me",
+        "Let's keep it under 30 each",
+        "Can someone send the address again?",
+        "Great idea — count me in",
+        "I'll make a playlist for the drive, any requests? Long drives "
+        "need at least four hours of music and nobody wants the same "
+        "ten songs again.",
+    };
+    const int64_t senders[] = {101, 102, 0, 103, 104, 101, 0, 102};
+    for (int i = 1; i <= 600; i++) {
+        int daysAgo = 21 - (i * 20) / 600;
+        int64_t date = mockDate(daysAgo, 8 + (i % 12), (i * 7) % 60);
+        all.push_back(msg(i, senders[(i / 3) % 8],
+                          kLines[(i * 5) % 12], date));
+    }
+    all[kMockPinnedId - 1].text = "Barcelona weekend · itinerary & tickets";
+    all[kMockPinnedId - 1].senderId = 101;
+    all[kMockPinnedId - 1].mine = false;
+    all[kMockPinnedId - 1].isPinned = true;
+    // Today, in the shape of the Fluid reference.
+    std::string F = g_fixturesDir.empty() ? std::string() : g_fixturesDir + "/";
+    all.push_back(msg(900, 101,
+                      "Good morning, everyone! ☀️\nWho's ready for the "
+                      "Barcelona trip?",
+                      mockDate(0, 10, 32)));
+    {
+        // Album of four photos with one caption.
+        for (int k = 0; k < 4; k++) {
+            Message p = mockMediaMsg(901 + k, "photo", "messagePhoto",
+                                     F.empty() ? std::string()
+                                               : F + (k % 2 ? "photo2.jpg"
+                                                            : "photo.png"),
+                                     false, mockDate(0, 10, 34),
+                                     k == 0 ? "Here are a few highlights "
+                                              "from last weekend."
+                                            : "",
+                                     640, 480, 0, "", "image/jpeg");
+            p.chatId = kMockWeekendClub;
+            p.senderId = 101;
+            p.mediaAlbumId = 77001;
+            if (k == 3) {
+                Message::Reaction fire;
+                fire.emoji = "👍";
+                fire.count = 4;
+                Message::Reaction heart;
+                heart.emoji = "❤️";
+                heart.count = 2;
+                heart.mine = true;
+                p.reactions = {fire, heart};
+            }
+            all.push_back(p);
+        }
+        // Reactions belong to the album's first item for display.
+        all[all.size() - 4].reactions = all.back().reactions;
+        all.back().reactions.clear();
+    }
+    all.push_back(msg(905, 0,
+                      "These look incredible! Count me in for the next one.",
+                      mockDate(0, 10, 36)));
+    {
+        Message v = mockMediaMsg(906, "voice", "messageVoiceNote",
+                                 F.empty() ? std::string() : F + "voice.wav",
+                                 false, mockDate(0, 10, 41), "", 0, 0, 24, "",
+                                 "audio/ogg");
+        v.chatId = kMockWeekendClub;
+        v.senderId = 102;
+        all.push_back(v);
+    }
+    {
+        Message r = msg(907, 103, "Is the hotel the one near the beach?",
+                        mockDate(0, 10, 43));
+        r.replyToId = kMockPinnedId;  // quote of an old, unloaded message
+        all.push_back(r);
+    }
+    {
+        Message r = msg(908, 0, "Tickets are booked. See you all on Friday! 🙌",
+                        mockDate(0, 10, 46));
+        r.replyToId = 900;
+        r.status = Message::Status::Sent;
+        all.push_back(r);
+    }
+    g_mockArchive[kMockWeekendClub] = all;
+    // The Session window starts with the newest page only.
+    std::vector<Message> window(all.end() - 40, all.end());
+    addMockChat(kMockWeekendClub, "Weekend Club", "Group",
+                "8 members, 3 online", 3, true, false, {});
+    if (telim::data::Chat *wc = g_session.chat(kMockWeekendClub)) {
+        wc->canBeDeletedOnlyForSelf = true;
+        wc->historyAtStart = false;
+        wc->historyAtEnd = true;
+    }
+    for (Message &m : window) g_session.addMessage(kMockWeekendClub, m);
+    if (telim::data::Chat *wc = g_session.chat(kMockWeekendClub))
+        wc->lastMessageId = all.back().id;
 }
 
 void seedMockData() {
@@ -852,6 +1062,7 @@ void seedMockData() {
         work.includedChatIds = {-6};
         g_session.setFolder(work);
     }
+    seedMockHistoryCore();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -2015,8 +2226,13 @@ void selectChat(int index) {
     // selection.
     g_selected = index;
     g_selectedChatId = g_session.chats()[index].id;
-    if (telim::data::Chat *sel = g_session.chat(g_selectedChatId))
+    if (telim::data::Chat *sel = g_session.chat(g_selectedChatId)) {
+        // Batch 2: remember where the unread messages start before the
+        // chat is marked read, for the history's unread bar.
+        g_historyState.openUnreadChatId = sel->id;
+        g_historyState.openUnreadAfter = telim::history_list::firstUnreadId(*sel);
         sel->unread = 0;
+    }
     if (!g_mock) onSelectChatLive(index);
 }
 
@@ -2362,6 +2578,119 @@ void openUnpinAllBox(int64_t chatId) {
     g_unpinAllBox.mock = g_mock;
 }
 
+// Batch 2: execute the history-core parts of a HistoryAction — history
+// pages (live: getChatHistory; mock: the mock archive), multi-select
+// forward / delete, reaction-chip toggles, typing actions, cloud
+// drafts, and the getMessageLink answer.
+void executeHistoryCoreActions(cui_ctx *ui, int64_t chatId,
+                               const telim::history::HistoryAction &action) {
+    using Dir = telim::data::Session::HistoryDir;
+    if (action.pageDirection >= 0) {
+        int d = action.pageDirection;
+        Dir dir = d == 0 ? Dir::Older : d == 1 ? Dir::Newer
+                         : d == 2 ? Dir::Around : Dir::Latest;
+        if (!g_mock) {
+            g_api.requestHistoryPage(chatId, action.page.fromMessageId,
+                                     action.page.offset, action.page.limit, d);
+        } else if (g_mockArchive.count(chatId)) {
+            mockArchiveSync(chatId);
+            g_session.mergeHistoryMessages(
+                chatId,
+                mockHistoryPage(chatId, action.page.fromMessageId,
+                                action.page.offset, action.page.limit),
+                dir);
+        } else if (telim::data::Chat *c = g_session.chat(chatId)) {
+            // A mock chat without an archive holds its whole history.
+            if (dir == Dir::Older) c->historyAtStart = true;
+            if (dir == Dir::Newer || dir == Dir::Latest) c->historyAtEnd = true;
+            c->historyPageSerial++;
+        }
+    }
+    if (!action.bulkForwardIds.empty()) {
+        g_shareBox = telim::completion::ShareState{};
+        g_shareBox.open = true;
+        g_shareBox.fromChatId = chatId;
+        g_shareBox.messageId = action.bulkForwardIds.front();
+        g_shareBox.messageIds = action.bulkForwardIds;
+    }
+    if (!action.bulkDeleteIds.empty()) {
+        g_deleteBox = telim::completion::DeleteMessageState{};
+        g_deleteBox.open = true;
+        g_deleteBox.chatId = chatId;
+        g_deleteBox.messageId = action.bulkDeleteIds.front();
+        g_deleteBox.messageIds = action.bulkDeleteIds;
+        bool allMine = true;
+        if (const telim::data::Chat *c = g_session.chat(chatId))
+            for (int64_t id : action.bulkDeleteIds)
+                if (const telim::data::Message *m =
+                        telim::history::findMessageInWindow(*c, id))
+                    allMine = allMine && m->mine;
+        g_deleteBox.mine = allMine;
+        g_deleteBox.revokeOffered = action.bulkDeleteRevokeAllowed;
+        g_deleteBox.revoke = false;  // explicit opt-in for everyone
+    }
+    if (action.reactionMessageId != 0 && !action.reactionEmoji.empty()) {
+        bool mineNow = false;
+        if (const telim::data::Chat *c = g_session.chat(chatId))
+            if (const telim::data::Message *m =
+                    telim::history::findMessageInWindow(*c,
+                                                        action.reactionMessageId))
+                for (const auto &r : m->reactions)
+                    if (r.emoji == action.reactionEmoji) mineNow = r.mine;
+        if (!g_mock) {
+            telim::Json reaction =
+                telim::completion::reactionTypeJson(action.reactionEmoji);
+            if (mineNow)
+                g_api.reactions().removeMessageReaction(
+                    chatId, action.reactionMessageId, reaction);
+            else
+                g_api.reactions().addMessageReaction(
+                    chatId, action.reactionMessageId, reaction, false, true);
+        }
+        g_session.applyLocalReaction(chatId, action.reactionMessageId,
+                                     action.reactionEmoji, !mineNow);
+    }
+    if (!action.chatAction.empty() && action.chatActionChatId != 0 && !g_mock)
+        g_api.sendChatAction(action.chatActionChatId, action.chatAction);
+    if (action.cloudDraft.save) {
+        if (!g_mock) {
+            g_api.setChatDraftMessage(action.cloudDraft.chatId,
+                                      action.cloudDraft.text,
+                                      action.cloudDraft.replyToId);
+        } else {
+            // Mock: mirror what the server's updateChatDraftMessage
+            // would do, so the chat row shows the draft.
+            if (action.cloudDraft.text.empty()) {
+                g_session.clearCloudDraft(action.cloudDraft.chatId);
+            } else {
+                telim::Json dm = telim::Json::makeObj();
+                dm.set("@type", telim::Json::makeStr("draftMessage"));
+                telim::Json content = telim::Json::makeObj();
+                content.set("@type",
+                            telim::Json::makeStr("draftMessageContentText"));
+                telim::Json ft = telim::Json::makeObj();
+                ft.set("@type", telim::Json::makeStr("formattedText"));
+                ft.set("text", telim::Json::makeStr(action.cloudDraft.text));
+                content.set("text", ft);
+                dm.set("content", content);
+                dm.set("date", telim::Json::makeInt((int64_t)std::time(nullptr)));
+                g_session.applyCloudDraft(action.cloudDraft.chatId, dm);
+            }
+        }
+    }
+    telim::ApiWrap::MessageLinkResult link = g_api.takeMessageLink();
+    if (link.ready) {
+        if (link.ok && !link.link.empty()) {
+            cui_set_clipboard_text(ui, link.link.c_str());
+            cui_toast_ex(ui, "Message link copied", nullptr);
+        } else {
+            std::string t = "Couldn't get the link";
+            if (!link.link.empty()) t += ": " + link.link;
+            cui_toast_ex(ui, t.c_str(), nullptr);
+        }
+    }
+}
+
 // Execute one message context-menu action (menu::MenuAction), returned
 // by the history module. Forward opens the share box; Edit arms the
 // composer's edit mode; Delete opens the delete box (drawn by
@@ -2396,10 +2725,26 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             // Stash the composer's current draft before loading the
             // message text (profiles tranche polish: cancel restores
             // the pre-edit draft, not the edited text).
-            telim::history::beginEditDraft(g_historyState, chatId,
-                                           messageId, m->text);
+            telim::history::beginEditDraft(
+                g_historyState, chatId, messageId,
+                m->hasMedia() ? m->media.caption : m->text);
             break;
         }
+        case MenuAction::kCopyLink: {
+            // getMessageLink (supergroups / channels). Live: the answer
+            // lands via ApiWrap::takeMessageLink (polled each frame).
+            // Mock: there is no server to mint a link — say so.
+            if (!g_mock) {
+                g_api.trackMessageLink(g_api.getMessageLink(chatId, messageId));
+            } else {
+                cui_toast_ex(ui, "Message links need a live connection",
+                             nullptr);
+            }
+            break;
+        }
+        case MenuAction::kSelect:
+            // Selection is entered by the history view itself.
+            break;
         case MenuAction::kDelete:
             openDeleteBox(chatId, messageId);
             break;
@@ -2607,21 +2952,24 @@ void drawOverlayBoxes(cui_ctx *ui) {
     // each target chat, then the comment as a local message.
     if (g_shareBox.open) {
         bool send = telim::completion::drawShareBox(ui, g_session, g_shareBox);
-        if (send && g_shareBox.messageId != 0 &&
+        if (send && (g_shareBox.messageId != 0 ||
+                     !g_shareBox.messageIds.empty()) &&
             !g_shareBox.peers.selectedIds.empty()) {
             int64_t fromChat = g_shareBox.fromChatId;
-            int64_t msgId = g_shareBox.messageId;
+            std::vector<int64_t> msgIds = g_shareBox.messageIds;
+            if (msgIds.empty()) msgIds.push_back(g_shareBox.messageId);
             std::string comment = g_shareBox.comment;
             bool sendCopy = g_shareBox.sendCopy;
             bool removeCaption = g_shareBox.removeCaption;
             for (int64_t target : g_shareBox.peers.selectedIds) {
                 if (!g_mock) {
                     telim::SendOptions opts;
-                    g_api.forwardMessages(target, fromChat, {msgId}, opts,
+                    g_api.forwardMessages(target, fromChat, msgIds, opts,
                                           sendCopy, removeCaption);
                     if (!comment.empty())
                         g_api.sendText(target, comment, telim::SendOptions());
                 } else {
+                    for (int64_t msgId : msgIds) {
                     const telim::data::Message *m = nullptr;
                     if (const telim::data::Chat *c = g_session.chat(fromChat))
                         m = telim::history::findMessageInWindow(*c, msgId);
@@ -2636,6 +2984,7 @@ void drawOverlayBoxes(cui_ctx *ui) {
                                 g_session.chat(fromChat))
                             copy.forwardedFrom = sc->title;
                         g_session.addMessage(target, copy);
+                    }
                     }
                     if (!comment.empty())
                         sendTextOrMock(target, comment, 0);
@@ -2917,14 +3266,25 @@ void drawOverlayBoxes(cui_ctx *ui) {
     // the chosen revoke flag. Mock: drop the message locally.
     if (g_deleteBox.open) {
         int res = telim::completion::drawDeleteMessageBox(ui, g_deleteBox);
-        if (res == 1 && g_deleteBox.messageId != 0) {
+        if (res == 1 && (g_deleteBox.messageId != 0 ||
+                         !g_deleteBox.messageIds.empty())) {
             int64_t chatId = g_deleteBox.chatId;
-            int64_t msgId = g_deleteBox.messageId;
-            bool revoke = g_deleteBox.revoke;
+            std::vector<int64_t> ids = g_deleteBox.messageIds;
+            if (ids.empty()) ids.push_back(g_deleteBox.messageId);
+            bool revoke = g_deleteBox.revokeOffered && g_deleteBox.revoke;
             if (!g_mock) {
-                g_api.deleteMessages(chatId, {msgId}, revoke);
+                g_api.deleteMessages(chatId, ids, revoke);
             } else if (g_session.chat(chatId)) {
-                g_session.applyDeleteMessages(chatId, {msgId});
+                g_session.applyDeleteMessages(chatId, ids);
+                auto ait = g_mockArchive.find(chatId);
+                if (ait != g_mockArchive.end())
+                    ait->second.erase(
+                        std::remove_if(ait->second.begin(), ait->second.end(),
+                                       [&](const telim::data::Message &m) {
+                                           return std::find(ids.begin(), ids.end(),
+                                                            m.id) != ids.end();
+                                       }),
+                        ait->second.end());
             }
         }
     }
@@ -3806,11 +4166,43 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         g_session.applyMessageIsPinned(chat.id, chat.messages.front().id,
                                        true);
     }
+    // Batch 2 mock: the Weekend Club pin is an old message outside the
+    // loaded window, so the strip exercises the load-around jump.
+    if (g_mock && chat.id == kMockWeekendClub &&
+        g_historyState.pinnedRequestedForChat != chat.id) {
+        g_historyState.pinnedRequestedForChat = chat.id;
+        g_historyState.pinnedMessageId = kMockPinnedId;
+        g_historyState.pinnedText = "Barcelona weekend · itinerary & tickets";
+        g_historyState.pinnedBarDismissed = false;
+    }
     g_historyState.connected =
         !g_mock && g_td.authState() == AuthState::Ready;
     g_historyState.gifTab = &g_gifTab;
+    // TELIM_DEBUG_HISTORY_CORE: drive the view a few frames in, once
+    // the list has a size.
+    if (!g_debugHistoryCore.empty() && ++g_debugHistoryFrames == 5) {
+        namespace hl = telim::history_list;
+        if (g_debugHistoryCore == "select") {
+            std::vector<int64_t> order;
+            for (const auto &m : chat.messages) order.push_back(m.id);
+            size_t n = order.size();
+            if (n >= 5) {
+                hl::selectionClick(g_historyState.selection, order, order[n - 5], false);
+                hl::selectionClick(g_historyState.selection, order, order[n - 3], true);
+            }
+        } else if (g_debugHistoryCore == "jump") {
+            hl::requestJump(g_historyState.jump, g_historyState.pinnedMessageId,
+                            cui_time(ui));
+        } else if (g_debugHistoryCore == "top") {
+            g_historyState.view.anchor = hl::ScrollAnchor{};
+            g_historyState.view.anchor.stickToBottom = false;
+            if (!g_historyState.view.list.keys().empty())
+                g_historyState.view.anchor.key = g_historyState.view.list.keys().front();
+        }
+    }
     telim::history::HistoryAction action = telim::history::drawHistory(
         ui, g_session, chat.id, g_historyState, g_api);
+    executeHistoryCoreActions(ui, chat.id, action);
     // GIF tab live drive (completion tranche): resolve the GIF search
     // bot once (option -> searchPublicChat), then issue debounced
     // inline queries for the picker search text. Mock mode seeds rows
@@ -3959,12 +4351,21 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     if (!action.sendText.empty()) {
         if (action.sendIsEdit) {
             if (!g_mock) {
-                g_api.editMessageText(chat.id, action.sendEditMessageId,
-                                      action.sendText);
+                // Batch 2: media messages edit their caption.
+                if (action.sendIsCaptionEdit)
+                    g_api.editMessageCaption(chat.id, action.sendEditMessageId,
+                                             action.sendText);
+                else
+                    g_api.editMessageText(chat.id, action.sendEditMessageId,
+                                          action.sendText);
             } else if (telim::data::Chat *c = g_session.chat(chat.id)) {
                 for (telim::data::Message &m : c->messages)
                     if (m.id == action.sendEditMessageId) {
-                        m.text = action.sendText;
+                        if (action.sendIsCaptionEdit) {
+                            m.media.caption = action.sendText;
+                        } else {
+                            m.text = action.sendText;
+                        }
                         m.edited = true;
                     }
             }
@@ -6150,6 +6551,21 @@ int main(int argc, char **argv) {
                     g_chatConfirm = ca::openConfirm(*c, k);
             }
         }
+    }
+    // History batch 2 dev overrides (mock mode only, for screenshots):
+    // TELIM_DEBUG_THEME=dark|light forces the theme;
+    // TELIM_DEBUG_HISTORY_CORE=select   selects three messages (toolbar);
+    //                          jump     jumps to the (unloaded) pinned
+    //                                   message, as a strip click does;
+    //                          top      scrolls to the top, so older
+    //                                   pages load from the mock archive.
+    if (const char *th = std::getenv("TELIM_DEBUG_THEME")) {
+        g_settingsStore.setDark(std::string(th) == "dark");
+        g_fluid.dark = g_settingsStore.dark();
+    }
+    if (g_mock) {
+        if (const char *hc = std::getenv("TELIM_DEBUG_HISTORY_CORE"))
+            g_debugHistoryCore = hc;
     }
     // Completion tranche dev override (mock mode only):
     // TELIM_DEBUG_COMPLETION=search|react|schedule|mute|sendfiles|

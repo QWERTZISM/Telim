@@ -237,6 +237,9 @@ struct Message {
         std::string title;
     };
     Media media;
+    // Album grouping (td_api.tl `message.media_album_id`): consecutive
+    // messages with the same non-zero id render as one album bubble.
+    int64_t mediaAlbumId = 0;
     bool hasMedia() const { return !media.kind.empty(); }
     bool isPhoto() const { return media.kind == "photo"; }
     bool isVideo() const { return media.kind == "video"; }
@@ -289,6 +292,16 @@ struct Chat {
     int64_t lastReadOutbox = 0;
     int64_t lastReadInbox = 0;
     bool historyLoaded = false;
+    // History window paging (batch 2). The window is a contiguous slice
+    // of the chat's history: historyAtStart = the oldest message of the
+    // chat is loaded (an older page came back empty); historyAtEnd =
+    // the newest message is loaded (true until a jump replaces the
+    // window with a slice around an older message). historyPageSerial
+    // increments whenever a page lands, so the view can tell an
+    // in-flight request finished even when it added nothing.
+    bool historyAtStart = false;
+    bool historyAtEnd = true;
+    int historyPageSerial = 0;
     bool typing = false;  // set from chatAction updates (P2)
     // Mute is a duration with an "unknown" third state (data.md §4.6).
     enum class Mute { Unknown, Unmuted, Muted } mute = Mute::Unknown;
@@ -598,7 +611,11 @@ struct SavedTopic {
 
 class Session {
 public:
-    static constexpr int kMaxMessages = 100;  // per-chat window cap (P1)
+    // Per-chat window cap. Was 100 (P1, one page); batch 2 pages history
+    // in both directions, so the window holds many pages and the view
+    // virtualises it. Trimmed from the side away from the newest load.
+    static constexpr int kMaxMessages = 3000;
+    enum class HistoryDir { Older, Newer, Around, Latest };
     Session();  // wires PremiumLimits to the options map
 
     EventBus &bus() { return bus_; }
@@ -620,6 +637,7 @@ public:
     // them; the map itself stays private.
     std::vector<int64_t> stickerSetIds() const;
     void applyUser(const Json &user);  // TDLib `user` object
+    void upsertPeer(const Peer &peer);  // mock seeding / tests
     void applyUserStatus(int64_t userId, const Json &status);  // updateUserStatus
     void applyPeerFromChat(const Json &chat);  // peer fields of a `chat`
 
@@ -722,6 +740,18 @@ public:
     // Append a message to a chat's window directly (mock seeding and
     // tests). Updates the last-message preview; caps the window.
     void addMessage(int64_t chatId, Message m);
+    // Merge one history page into the window (batch 2). Older pages
+    // prepend, newer pages append, an Around page (jump) replaces the
+    // window when it does not overlap it. Duplicates are dropped; server
+    // messages stay ordered by id with local echoes (temp ids <= 0)
+    // kept after them. Updates historyAtStart / historyAtEnd and bumps
+    // historyPageSerial. An Older page that added nothing marks the
+    // start; a Latest page (jump to bottom) always replaces the window
+    // and marks the end.
+    void mergeHistoryMessages(int64_t chatId, std::vector<Message> page,
+                              HistoryDir dir);
+    void mergeHistoryPage(int64_t chatId, const Json &messages,
+                          HistoryDir dir);
 
     // --- drafts --------------------------------------------------------
     void setDraft(int64_t chatId, const DraftKey &key, Draft draft);

@@ -3,6 +3,7 @@
 // Fresh code on CUI v1.5.0; no tdesktop code.
 
 #include "ui/history.h"
+#include "ui/history_view.h"
 
 #include <algorithm>
 #include <chrono>
@@ -72,162 +73,11 @@ void text(cui_ctx *ui, const char *s, cui_font font, float size,
     cui_text_ex(ui, s, &o);
 }
 
-std::string fmtMediaSize(int64_t bytes) {
-    if (bytes < 1024) return std::to_string(bytes) + " B";
-    if (bytes < 1024 * 1024) {
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%.1f KB", bytes / 1024.0);
-        return buf;
-    }
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.1f MB", bytes / (1024.0 * 1024.0));
-    return buf;
-}
 
-std::string fmtMediaTime(int seconds) {
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%d:%02d", seconds / 60, seconds % 60);
-    return buf;
-}
 
 // Media attachment row for one message (P2 media tranche). Drawn
 // above the text bubble; the caption (if any) becomes the bubble
 // text, so a photo without a caption shows no bubble at all.
-void drawMediaAttachment(cui_ctx *ui, const data::Message &m,
-                         HistoryState &state, HistoryAction &action) {
-    const data::Message::Media &md = m.media;
-    if (md.kind == "photo" || md.kind == "video" || md.kind == "animation" ||
-        md.kind == "sticker" || md.kind == "videoNote") {
-        cui_texture tex = 0;
-        if (state.mediaThumbnailFor) tex = state.mediaThumbnailFor(ui, m);
-        if (tex) {
-            // Clickable thumbnail: a hoverable card reports clicks.
-            std::string cardId = "media-thumb-" + std::to_string(m.chatId) +
-                                 "-" + std::to_string(m.id);
-            cui_card_opts co{};
-            co.id = cardId.c_str();
-            co.hoverable = true;
-            co.muted = true;
-            co.width = CUI_PX(260);
-            int w = md.width > 0 ? md.width : 260;
-            int h = md.height > 0 ? md.height : 180;
-            co.height = CUI_PX(std::max(60.0f, std::min(220.0f, 260.0f * (float)h / (float)w)));
-            if (cui_card_begin(ui, &co)) action.openMediaMessageId = m.id;
-            cui_image_opts io{};
-            io.width = CUI_FILL;
-            io.height = CUI_FILL;
-            cui_image_ex(ui, tex, &io);
-            if (md.kind == "video" || md.kind == "animation" ||
-                md.kind == "videoNote") {
-                std::string dur = "▶ " + fmtMediaTime(md.duration);
-                text(ui, dur.c_str(), CUI_FONT_BODY, 12,
-                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
-            }
-            cui_card_end(ui);
-        } else {
-            // Not downloaded (or no thumbnail): placeholder + download.
-            cui_box row{};
-            row.dir = CUI_ROW;
-            row.width = CUI_FILL;
-            row.gap = 8;
-            row.align = CUI_ALIGN_CENTER;
-            cui_row_begin(ui, &row);
-            std::string label = md.kind == "photo"    ? "Photo"
-                                : md.kind == "video"   ? "Video"
-                                : md.kind == "animation" ? "GIF"
-                                : md.kind == "sticker" ? "Sticker"
-                                : md.kind == "videoNote" ? "Video message"
-                                                        : "Media";
-            text(ui, label.c_str(), CUI_FONT_BODY, 12,
-                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
-            if (md.size > 0)
-                text(ui, fmtMediaSize(md.size).c_str(), CUI_FONT_BODY, 12,
-                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
-            if (md.isDownloadingActive && md.size > 0) {
-                cui_progress_opts po{};
-                cui_progress_ex(
-                    ui, (float)md.downloadedSize / (float)md.size, &po);
-                text(ui, "Downloading…", CUI_FONT_BODY, 12,
-                     CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
-            } else {
-                cui_button_opts bo{};
-                bo.size = CUI_SIZE_SM;
-                if (cui_button_ex(ui, "Download", &bo))
-                    action.downloadMediaMessageId = m.id;
-            }
-            cui_box_end(ui);
-        }
-    } else if (md.kind == "voice" || md.kind == "audio") {
-        cui_box row{};
-        row.dir = CUI_ROW;
-        row.width = CUI_FILL;
-        row.gap = 8;
-        row.align = CUI_ALIGN_CENTER;
-        cui_row_begin(ui, &row);
-        cui_button_opts bo{};
-        bo.size = CUI_SIZE_SM;
-        if (cui_button_ex(ui, "▶", &bo)) action.playVoiceMessageId = m.id;
-        // Waveform: TDLib voice_note.waveform is 5-bit samples (0..31);
-        // songs without one get a flat placeholder.
-        std::vector<float> peaks;
-        peaks.reserve(md.waveform.empty() ? 40 : md.waveform.size());
-        if (md.waveform.empty()) {
-            peaks.assign(40, 0.3f);
-        } else {
-            for (uint8_t b : md.waveform) peaks.push_back(b / 31.0f);
-        }
-        float prog = 0;
-        cui_waveform_opts wo{};
-        wo.height = 32;
-        std::string waveId = "wave-" + std::to_string(m.id);
-        cui_waveform_ex(ui, waveId.c_str(), peaks.data(), (int)peaks.size(),
-                        &prog, &wo);
-        std::string label = fmtMediaTime(md.duration);
-        if (md.kind == "audio" && !md.title.empty()) label = md.title + " · " + label;
-        text(ui, label.c_str(), CUI_FONT_BODY, 12,
-             CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
-        cui_box_end(ui);
-    } else if (md.kind == "document") {
-        cui_box row{};
-        row.dir = CUI_ROW;
-        row.width = CUI_FILL;
-        row.gap = 8;
-        row.align = CUI_ALIGN_CENTER;
-        cui_row_begin(ui, &row);
-        // File-type icon from the Fluid pack, by the file's
-        // extension; "📄" stays as the fallback when the texture is
-        // unavailable (unknown extensions get the pack "unknown" icon).
-        std::string ext;
-        size_t dot = md.fileName.rfind('.');
-        if (dot != std::string::npos) ext = md.fileName.substr(dot + 1);
-        cui_texture ft = telim::fluid_assets::filetype_texture(
-            ui, ext.c_str(), telim::fluid_assets::dark_theme(ui));
-        if (ft) {
-            cui_image_opts io{};
-            io.width = CUI_PX(20);
-            io.height = CUI_PX(20);
-            cui_image_ex(ui, ft, &io);
-        } else {
-            text(ui, "📄", CUI_FONT_BODY, 14, CUI_COLOR_TEXT_SECONDARY, true,
-                 CUI_FIT);
-        }
-        std::string name = md.fileName.empty() ? "Document" : md.fileName;
-        text(ui, name.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_FOREGROUND,
-             true, CUI_FILL);
-        if (md.size > 0)
-            text(ui, fmtMediaSize(md.size).c_str(), CUI_FONT_BODY, 12,
-                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FIT);
-        cui_button_opts bo{};
-        bo.size = CUI_SIZE_SM;
-        if (md.isLocal) {
-            if (cui_button_ex(ui, "Open", &bo))
-                action.openMediaMessageId = m.id;
-        } else if (cui_button_ex(ui, "Download", &bo)) {
-            action.downloadMediaMessageId = m.id;
-        }
-        cui_box_end(ui);
-    }
-}
 
 }  // namespace
 
@@ -343,6 +193,10 @@ void restoreDraftIntoState(data::Session &session, int64_t chatId,
     }
     DraftKey key{DraftKind::Local, 0, 0};
     const data::Draft *draft = session.draft(chatId, key);
+    // Batch 2: no Local draft -> fall back to the Cloud draft (set on
+    // another device, or saved by this one before a restart).
+    if (!draft || (draft->text.empty() && draft->replyToId == 0))
+        draft = session.draft(chatId, DraftKey{DraftKind::Cloud, 0, 0});
     std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s",
                   draft ? draft->text.c_str() : "");
     // The reply target is parked in the per-chat draft too (see
@@ -467,7 +321,33 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         state.pinnedBarDismissed = false;
     }
 
+    // Leaving a chat (batch 2): flush its pending cloud draft right
+    // away and cancel an outstanding typing action there.
+    const int64_t nowMs =
+        (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    const bool chatChanged =
+        !(state.draftLoaded && state.draftChatId == chatId);
+    if (chatChanged && state.draftLoaded && state.draftChatId != 0) {
+        if (state.draftSync.chatId == state.draftChatId)
+            action.cloudDraft = history_list::draftFlush(state.draftSync);
+        if (history_list::typingOnSendOrLeave(state.typing) ==
+            history_list::TypingSignal::Cancel) {
+            action.chatAction = "chatActionCancel";
+            action.chatActionChatId = state.draftChatId;
+        }
+    }
     restoreDraftIntoState(session, chatId, state);
+    if (chatChanged) {
+        // What the cloud already holds for this chat is not re-sent.
+        const data::Draft *cloud = session.draft(
+            chatId, data::DraftKey{data::DraftKind::Cloud, 0, 0});
+        history_list::draftCloudReceived(state.draftSync, chatId,
+                                         cloud ? cloud->text : "");
+    } else if (!action.cloudDraft.save) {
+        action.cloudDraft = history_list::draftTick(state.draftSync, nowMs);
+    }
 
     // An edit in progress belongs to one chat: leaving it drops the
     // edit (the reply target, by contrast, is parked in the per-chat
@@ -487,39 +367,9 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         state.jumpHistoryRequestedFor = 0;
     }
 
-    // Pinned-message bar (history.md §2.5): one pinned message at a
-    // time. Dismissable; Jump scrolls the history to it (completion
-    // tranche: jump-to-message, shared with search + global search).
-    if (state.pinnedMessageId != 0 && !state.pinnedText.empty() &&
-        !state.pinnedBarDismissed) {
-        cui_box bar{};
-        bar.dir = CUI_ROW;
-        bar.width = CUI_FILL;
-        bar.height = CUI_PX(40);
-        bar.gap = 8;
-        bar.pad_x = 12;
-        bar.align = CUI_ALIGN_CENTER;
-        bar.bg = CUI_COLOR_SURFACE_MUTED;
-        bar.radius = 8;
-        cui_row_begin(ui, &bar);
-        std::string pinned = "Pinned: " + truncate(state.pinnedText, 120);
-        text(ui, pinned.c_str(), CUI_FONT_BODY, 12,
-             CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
-        cui_button_opts jbo{};
-        jbo.size = CUI_SIZE_SM;
-        jbo.tooltip = "Jump to pinned message";
-        if (cui_button_ex(ui, "Jump", &jbo))
-            completion::requestJump(state.jumpToMessageId,
-                                   state.highlightMessageId,
-                                   state.pinnedMessageId);
-        cui_button_opts xbo{};
-        xbo.tooltip = "Hide pinned message";
-        if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
-                                             telim::fluid_assets::dark_theme(ui),
-                                             &xbo))
-            state.pinnedBarDismissed = true;
-        cui_box_end(ui);
-    }
+    // Pinned-message strip (Fluid, 53 px): a click jumps to the
+    // message (batch 2 jump mechanism), the pin button hides it.
+    drawPinnedStrip(ui, state);
 
     // In-chat search bar (history-part-view.md §5: searchChatMessages).
     // Live search runs through ApiWrap when connected (debounced
@@ -672,194 +522,19 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         }
     }
 
-    // Message list.
-    cui_scroll_opts sc{};
-    sc.id = "history-messages";
-    sc.width = CUI_FILL;
-    sc.height = CUI_FILL;
-    sc.pad = 16;
-    sc.gap = 2;
-    sc.fade_edges = true;
-    cui_scroll_begin(ui, &sc);
-    std::vector<MessageView> views = buildMessageViews(*chat);
-    if (views.empty()) {
-        cui_empty_opts eo{};
-        eo.icon = CUI_ICON_MESSAGE_SQUARE;
-        eo.description = "Send the first message below.";
-        cui_empty_state_ex(ui, "No messages yet", &eo);
-    }
-    for (const MessageView &v : views) {
-        const data::Message &m = *v.message;
-        if (v.showDateDivider) cui_chat_divider(ui, v.dateLabel.c_str());
-        // One identified wrapper per message: its rect (previous
-        // frame's layout) is the right-click hit target, and its id is
-        // the popover anchor. The wrapper is a hoverable CUI card, not
-        // a plain box, because only components that set ui->last_id can
-        // anchor a popover — and CUI chat bubbles are not hoverable
-        // (no CUI_NF_INTERACTIVE on their nodes), so a context menu
-        // anchored on a bubble can never open. The card is visually
-        // near-invisible (muted surface ~ the chat background, 0.01
-        // padding, no border); hoverable only adds the lift/shadow
-        // affordance and makes the whole row the hot area. The wrapper
-        // gap (2) matches the scroll gap it replaces between the
-        // message's pieces.
-        std::string wrapIdStr = "history-msg-wrap-" +
-                                std::to_string(chatId) + "-" +
-                                std::to_string(m.id);
-        cui_id wrapId = cui_make_id(ui, wrapIdStr.c_str());
-        cui_card_opts wrap{};
-        wrap.id = wrapIdStr.c_str();
-        wrap.width = CUI_FILL;
-        wrap.gap = 2;
-        wrap.pad = 0.01f;
-        wrap.muted = true;
-        wrap.hoverable = true;
-        // Jump/search target: accent border (cui_card selected) so the
-        // jumped-to message is visible after the scroll reveal.
-        wrap.selected = (m.id != 0 && m.id == state.highlightMessageId);
-        (void)cui_card_begin(ui, &wrap);  // clicked: ignored
-        // Match marker above the bubble of the current search result.
-        if (m.id != 0 && m.id == state.highlightMessageId) {
-            std::string marker = "→ Jumped to this message";
-            if (!state.search.results.empty() &&
-                m.id == completion::searchCurrentMessageId(state.search))
-                marker = "→ Match " +
-                         completion::searchPositionLabel(state.search);
-            text(ui, marker.c_str(), CUI_FONT_BODY, 11, CUI_COLOR_ACCENT,
-                 true, CUI_FILL);
-        }
-        if (!v.forwardedFrom.empty()) {
-            std::string fwd = "Forwarded from " + v.forwardedFrom;
-            text(ui, fwd.c_str(), CUI_FONT_BODY, 11,
-                 CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
-        }
-        if (v.replyTo) {
-            std::string sender = "Someone";
-            if (const data::Peer *peer =
-                    session.peer(v.replyTo->senderId)) {
-                if (!peer->name.empty()) sender = peer->name;
-            }
-            std::string quote = "↩ " + sender + ": " +
-                                truncate(v.replyQuote, 100);
-            text(ui, quote.c_str(), CUI_FONT_BODY, 11,
-                 CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
-        }
-        // Media attachment (P2 tranche): thumbnail / waveform /
-        // document row above the bubble. The caption becomes the
-        // bubble text, so a photo without a caption shows no bubble.
-        if (m.hasMedia()) drawMediaAttachment(ui, m, state, action);
-        std::string bubbleText = m.hasMedia() ? m.media.caption : m.text;
-        if (v.edited) bubbleText += " (edited)";
-        if (!bubbleText.empty()) {
-            cui_chat_opts o{};
-            o.mine = m.mine;
-            o.author = (!m.mine && v.showSender) ? chat->title.c_str() : nullptr;
-            std::string msgTime = telim::displayTime(m.date);
-            o.time = msgTime.c_str();
-            o.status = (m.mine && v.lastInGroup) ? v.statusText.c_str() : nullptr;
-            o.grouped = v.grouped;
-            o.last_in_group = v.lastInGroup;
-            cui_chat_message_ex(ui, bubbleText.c_str(), &o);
-        }
-        // Bot inline keyboard attached to this message
-        // (chat_helpers): inert while offline (connected == false).
-        {
-            chathelpers::KeyboardAction ka =
-                chathelpers::drawInlineKeyboard(ui, m, state.connected);
-            if (ka.pressed) {
-                action.keyboardAction = ka;
-                action.keyboardMessageId = m.id;
-            }
-        }
-        if (!v.reactions.empty()) {
-            cui_box rrow{};
-            rrow.dir = CUI_ROW;
-            rrow.width = CUI_FILL;
-            rrow.gap = 6;
-            cui_row_begin(ui, &rrow);
-            for (const ReactionView &r : v.reactions) {
-                char label[48];
-                std::snprintf(label, sizeof label, "%s %d", r.emoji.c_str(),
-                              r.count);
-                text(ui, label, CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY,
-                     true, CUI_FIT);
-            }
-            cui_box_end(ui);
-        }
-        if (m.status == data::Message::Status::Failed) {
-            cui_box frow{};
-            frow.dir = CUI_ROW;
-            frow.width = CUI_FILL;
-            frow.gap = 8;
-            frow.align = CUI_ALIGN_CENTER;
-            cui_row_begin(ui, &frow);
-            text(ui, v.statusText.c_str(), CUI_FONT_BODY, 12,
-                 CUI_COLOR_DANGER, true, CUI_FILL);
-            cui_button_opts rbo{};
-            rbo.variant = CUI_BUTTON_GHOST;
-            rbo.size = CUI_SIZE_SM;
-            rbo.icon = CUI_ICON_ROTATE_CCW;
-            if (cui_button_ex(ui, "Retry", &rbo))
-                action.retryMessageId = m.id;
-            cui_box_end(ui);
-        }
-        cui_card_end(ui);  // message wrapper
-        // Right-click menu (popover, hit-tested on the wrapper rect —
-        // see the wrapper comment above). Reply is applied immediately
-        // (the composer bar shows it next frame); every other action
-        // is returned for main.cpp to execute via ApiWrap.
-        {
-            cui_rect r = cui_get_rect(ui, wrapId);
-            cui_vec2 mp = cui_mouse_pos(ui);
-            bool inside = r.w > 0 && r.h > 0 && mp.x >= r.x &&
-                          mp.x <= r.x + r.w && mp.y >= r.y &&
-                          mp.y <= r.y + r.h;
-            std::string menuId = "history-msg-pop-" +
-                                 std::to_string(chatId) + "-" +
-                                 std::to_string(m.id);
-            if (inside && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT))
-                cui_popover_open(ui, menuId.c_str());
-            telim::menu::Menu menu =
-                telim::menu::messageContextMenu(m, m.mine);
-            int chosen =
-                telim::menu::drawPopoverMenu(ui, menuId.c_str(), menu);
-            if (chosen != 0) {
-                action.contextMenuMessageId = m.id;
-                action.menuAction = chosen;
-                if (chosen == static_cast<int>(
-                                  telim::menu::MenuAction::kReply)) {
-                    action.replyToId = m.id;
-                    state.replyToId = m.id;
-                }
-            }
-        }
-    }
-    if (chat->typing) cui_typing_indicator(ui, chat->title.c_str());
-    cui_scroll_end(ui);
-
-    // Jump-to-message (completion tranche): one mechanism for search
-    // results, the pinned bar and global-search rows. When the target
-    // is in the loaded window, reveal its wrapper row (cui_scroll_
-    // reveal scrolls the least distance to bring it into view, from
-    // this frame's layout). When it is not loaded yet, page history
-    // around it once (getChatHistory from the target id) and reveal
-    // on the next frame when it lands.
+    // Legacy jump requests (search results, the calendar, global
+    // search, the media viewer) feed the batch 2 jump state machine:
+    // load around the target when it is not in the window, scroll to
+    // it, highlight it briefly.
     if (state.jumpToMessageId != 0) {
-        const data::Message *target =
-            findMessageInWindow(*chat, state.jumpToMessageId);
-        if (target) {
-            std::string wrapIdStr = "history-msg-wrap-" +
-                                    std::to_string(chatId) + "-" +
-                                    std::to_string(state.jumpToMessageId);
-            cui_id rowId = cui_make_id(ui, wrapIdStr.c_str());
-            cui_scroll_reveal(ui, "history-messages", rowId);
-            state.jumpToMessageId = 0;
-        } else if (state.jumpHistoryRequestedFor !=
-                   state.jumpToMessageId) {
-            state.jumpHistoryRequestedFor = state.jumpToMessageId;
-            api.requestHistory(chatId, state.jumpToMessageId, 50);
-        }
+        history_list::requestJump(state.jump, state.jumpToMessageId,
+                                  cui_time(ui));
+        state.jumpToMessageId = 0;
     }
+
+    // Message list: the Fluid bubble widget (ui/history_view.cpp) —
+    // virtualised, anchor-preserving, paged in both directions.
+    drawMessageList(ui, session, *chat, state, action);
 
     // Bot custom keyboard (replyMarkupShowKeyboard) above the composer,
     // from the newest message in the window that carries one.
@@ -874,6 +549,68 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             action.keyboardMessageId = it->id;
         }
         break;
+    }
+
+    // Multi-select toolbar (batch 2): replaces the composer while
+    // messages are selected. Copy puts the texts on the clipboard;
+    // Forward / Delete go back to main.cpp (share box / delete box with
+    // the revoke choice where allowed). Escape clears the selection.
+    if (state.selection.active()) {
+        std::vector<int64_t> order;
+        order.reserve(chat->messages.size());
+        for (const data::Message &m : chat->messages) order.push_back(m.id);
+        std::vector<int64_t> ids =
+            history_list::selectionOrdered(state.selection, order);
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
+            history_list::selectionClear(state.selection);
+            return action;
+        }
+        cui_box tb{};
+        tb.dir = CUI_ROW;
+        tb.width = CUI_FILL;
+        tb.height = CUI_PX(56);
+        tb.gap = 8;
+        tb.pad_x = 16;
+        tb.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &tb);
+        cui_button_opts xo{};
+        xo.tooltip = "Cancel selection (Esc)";
+        if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
+                                             telim::fluid_assets::dark_theme(ui),
+                                             &xo))
+            history_list::selectionClear(state.selection);
+        char label[48];
+        std::snprintf(label, sizeof label, "%zu selected", ids.size());
+        text(ui, label, CUI_FONT_MEDIUM, 14, CUI_COLOR_FOREGROUND, true,
+             CUI_FILL);
+        std::string copyText = history_list::selectionCopyText(*chat, ids);
+        cui_button_opts co{};
+        co.icon = CUI_ICON_COPY;
+        co.disabled = copyText.empty();
+        if (cui_button_ex(ui, "Copy", &co)) {
+            cui_set_clipboard_text(ui, copyText.c_str());
+            cui_toast_ex(ui, ids.size() == 1 ? "Message copied"
+                                             : "Messages copied",
+                         nullptr);
+            history_list::selectionClear(state.selection);
+        }
+        cui_button_opts fo{};
+        fo.icon = CUI_ICON_SKIP_FORWARD;
+        if (cui_button_ex(ui, "Forward", &fo)) {
+            action.bulkForwardIds = ids;
+            history_list::selectionClear(state.selection);
+        }
+        cui_button_opts dlo{};
+        dlo.icon = CUI_ICON_TRASH_2;
+        dlo.variant = CUI_BUTTON_DANGER;
+        if (cui_button_ex(ui, "Delete", &dlo)) {
+            action.bulkDeleteIds = ids;
+            action.bulkDeleteRevokeAllowed =
+                history_list::canRevoke(*chat, ids);
+            history_list::selectionClear(state.selection);
+        }
+        cui_box_end(ui);
+        return action;
     }
 
     // Reply-to bar in the composer (history.md §2.7): shows the quoted
@@ -1074,14 +811,37 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     // While editing, the buffer holds edit text — typing must not
     // clobber the Session Local draft (the pre-edit draft is stashed
     // in preEditDraft and restored on cancel).
-    if (ev & CUI_CHANGED && state.editingMessageId == 0)
+    if (ev & CUI_CHANGED && state.editingMessageId == 0) {
         saveDraftFromState(session, chatId, state);
+        // Batch 2: debounce the cloud draft, throttle the typing action.
+        history_list::draftEdited(state.draftSync, chatId, state.draftBuf,
+                                  state.replyToId, nowMs);
+        history_list::TypingSignal sig = history_list::typingOnEdit(
+            state.typing, chatId, state.draftBuf[0] != '\0', nowMs);
+        if (sig == history_list::TypingSignal::Typing)
+            action.chatAction = "chatActionTyping";
+        else if (sig == history_list::TypingSignal::Cancel)
+            action.chatAction = "chatActionCancel";
+        if (!action.chatAction.empty()) action.chatActionChatId = chatId;
+    }
     if (submit && state.draftBuf[0] != '\0') {
         bool isEdit = state.editingMessageId != 0;
         action.sendText = state.draftBuf;
         action.sendReplyToId = state.replyToId;
         action.sendIsEdit = isEdit;
         action.sendEditMessageId = state.editingMessageId;
+        if (isEdit) {
+            // Media messages edit their caption (editMessageCaption).
+            if (const data::Message *em =
+                    findMessageInWindow(*chat, state.editingMessageId))
+                action.sendIsCaptionEdit = em->hasMedia();
+        } else {
+            // Sending clears the typing status and the cloud draft
+            // server-side; just forget the local bookkeeping.
+            state.typing.outstanding = false;
+            state.draftSync.dirty = false;
+            history_list::draftCloudReceived(state.draftSync, chatId, "");
+        }
         if (isEdit) {
             // The edit is sent; the composer's pre-edit draft comes
             // back (it was never the text that was sent).
