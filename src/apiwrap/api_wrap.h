@@ -321,6 +321,13 @@ public:
     int64_t reportChat(int64_t chatId, const std::string &optionId,
                        const std::vector<int64_t> &messageIds,
                        const std::string &text);
+    // Report a chat/profile photo (boxes tail-A): reportChatPhoto
+    // (td_api.tl:17713) — chat_id, file_id (full chatPhoto only),
+    // reason (ReportReason @type, :10334-:10361), text 0-1024 chars.
+    // Returns Ok / error on the request @extra; caller routes it.
+    int64_t reportChatPhoto(int64_t chatId, int32_t fileId,
+                            const std::string &reasonType,
+                            const std::string &text);
     // Saved GIFs (boxes-A): getSavedAnimations (td_api.tl:16583). The
     // `animations` response is routed in handleUpdates into
     // Session::setSavedAnimations.

@@ -164,6 +164,10 @@ void addMockChat(int64_t id, const char *title, const char *kind,
     c.pinned = pinned;
     c.typing = typing;
     c.historyLoaded = true;
+    // Mock chats carry a reportable photo so the chat-menu
+    // "Report photo" entry is reachable offline (labelled MOCK in-box).
+    c.canBeReported = std::string(kind) != "Saved";
+    c.hasPhoto = c.canBeReported;
     g_session.addChat(c);
     for (auto &m : msgs) g_session.addMessage(id, m);
 }
@@ -607,6 +611,7 @@ void seedMockData() {
     {
         telim::data::PeerFull alice;
         alice.peerId = -2;
+        alice.photoFileId = 4242;  // mock full photo (report-photo box)
         alice.bio = "Design systems, CUI and way too many side projects.";
         alice.usernames = {"alice"};
         alice.phoneHidden = true;
@@ -848,6 +853,11 @@ telim::completion::ShareState g_shareBox;
 telim::completion::PinMessageState g_pinBox;
 telim::completion::UnpinMessageState g_unpinBox;  // boxes-A
 telim::completion::ReportBoxState g_reportBox;    // boxes-A
+telim::completion::ReportPhotoState g_reportPhotoBox;  // boxes tail-A
+telim::completion::UnpinAllState g_unpinAllBox;        // boxes tail-A
+int64_t g_unpinAllPendingExtra = 0;  // unpinAllChatMessages in flight
+int64_t g_unpinAllPendingChatId = 0;
+std::string g_pendingToastText;  // toast queued from applyUpdates (no ui)
 telim::completion::DeleteMessageState g_deleteBox;
 telim::completion::GifTabState g_gifTab;
 // Boxes B tranche state (owned here, drawn by drawOverlayBoxes):
@@ -1174,6 +1184,33 @@ void applyUpdates(const std::vector<Json> &updates) {
             }
             continue;
         }
+        if (telim::completion::applyReportPhotoResponse(g_reportPhotoBox,
+                                                        frame))
+            continue;
+        // Unpin-all (boxes tail-A): pinned state clears only on the
+        // server Ok — an error keeps every pin and says so (toast is
+        // queued via g_pendingToastText since applyUpdates has no ui).
+        if (g_unpinAllPendingExtra != 0) {
+            const Json *extra = frame.find("@extra");
+            if (extra && extra->asInt() == g_unpinAllPendingExtra) {
+                g_unpinAllPendingExtra = 0;
+                if (frame.tdType() == "ok") {
+                    g_session.clearAllPinned(g_unpinAllPendingChatId);
+                    if (g_unpinAllPendingChatId == g_selectedChatId) {
+                        g_historyState.pinnedMessageId = 0;
+                        g_historyState.pinnedText.clear();
+                    }
+                    g_pendingToastText = "All messages unpinned";
+                } else {
+                    const Json *msg = frame.find("message");
+                    g_pendingToastText =
+                        "Could not unpin all messages: " +
+                        (msg ? msg->asString() : std::string("error"));
+                }
+                g_unpinAllPendingChatId = 0;
+                continue;
+            }
+        }
         if (telim::completion::applyCalendarResponse(
                 g_historyState.calendar, frame))
             continue;
@@ -1223,6 +1260,11 @@ void applyUpdates(const std::vector<Json> &updates) {
         if (telim::boxesb::applyTranslateResponse(g_translateBox, frame))
             continue;
         if (telim::boxesb::applyUrlAuthResponse(g_urlAuthBox, frame))
+            continue;
+        if (telim::boxes_c::applyStarGiftResponse(g_boxesCState.starGift,
+                                                  frame))
+            continue;
+        if (telim::info::applyInfoGiftsResponse(g_infoState, frame))
             continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -2039,6 +2081,9 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
     g_session.addMessage(chatId, m);
 }
 
+void openReportPhotoBox(int64_t chatId);  // defined below (boxes tail-A)
+void openUnpinAllBox(int64_t chatId);
+
 // Execute one chat context-menu action (menu::MenuAction), returned by
 // the dialogs module. Archive can never arrive (the item is disabled)
 // but is handled defensively.
@@ -2100,6 +2145,9 @@ void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
                          nullptr);
             break;
         }
+        case MenuAction::kReportPhoto:  // boxes tail-A
+            openReportPhotoBox(chatId);
+            break;
         case MenuAction::kCloseSecretChat: {
             // Secret chat close: confirm first (the chat and its
             // messages are gone on this device). The confirm box is
@@ -2189,6 +2237,37 @@ void openUnpinBox(int64_t chatId, int64_t messageId) {
     g_unpinBox.messageId = messageId;
 }
 
+// Boxes tail-A: open the report-photo box for a chat. The full-photo
+// file id comes from PeerFull (fullInfo.photo); if full info has not
+// landed yet the box waits (WaitingPhoto) while we request it —
+// drawOverlayBoxes fills fileId in when it arrives. Mock: labelled,
+// seeded file id, submits advance locally (never TDLib).
+void openReportPhotoBox(int64_t chatId) {
+    g_reportPhotoBox = telim::completion::ReportPhotoState{};
+    g_reportPhotoBox.open = true;
+    g_reportPhotoBox.chatId = chatId;
+    g_reportPhotoBox.mock = g_mock;
+    if (const telim::data::PeerFull *full = g_session.peerFull(chatId))
+        g_reportPhotoBox.fileId = full->photoFileId;
+    if (g_mock && g_reportPhotoBox.fileId == 0)
+        g_reportPhotoBox.fileId = 4242;  // mock photo, labelled in-box
+    if (g_reportPhotoBox.fileId != 0) {
+        g_reportPhotoBox.step = telim::completion::ReportPhotoStep::Reason;
+    } else {
+        g_reportPhotoBox.step =
+            telim::completion::ReportPhotoStep::WaitingPhoto;
+        if (!g_mock) g_api.requestFullInfo(chatId);
+    }
+}
+
+// Boxes tail-A: open the unpin-all confirm box for a chat.
+void openUnpinAllBox(int64_t chatId) {
+    g_unpinAllBox = telim::completion::UnpinAllState{};
+    g_unpinAllBox.open = true;
+    g_unpinAllBox.chatId = chatId;
+    g_unpinAllBox.mock = g_mock;
+}
+
 // Execute one message context-menu action (menu::MenuAction), returned
 // by the history module. Forward opens the share box; Edit arms the
 // composer's edit mode; Delete opens the delete box (drawn by
@@ -2260,6 +2339,9 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             break;
         case MenuAction::kReportMessage:  // boxes-A
             openReportBox(chatId, messageId);
+            break;
+        case MenuAction::kUnpinAllMessages:  // boxes tail-A
+            openUnpinAllBox(chatId);
             break;
         case MenuAction::kTranslate: {
             // Open the translate box for this message (Boxes B).
@@ -2421,6 +2503,10 @@ void handleEditorOverlay(cui_ctx *ui) {
 }
 
 void drawOverlayBoxes(cui_ctx *ui) {
+    if (!g_pendingToastText.empty()) {
+        cui_toast_ex(ui, g_pendingToastText.c_str(), nullptr);
+        g_pendingToastText.clear();
+    }
     // Share box (forward with multi-select + comment). Live: one
     // forwardMessages per target, then the comment as a message to
     // each target when non-empty. Mock: copy the message locally into
@@ -2631,6 +2717,51 @@ void drawOverlayBoxes(cui_ctx *ui) {
         }
         if (ra.close) g_reportBox.open = false;
     }
+    // Report-photo box (boxes tail-A). WaitingPhoto: poll PeerFull
+    // for the full-photo file id requested on open.
+    if (g_reportPhotoBox.open) {
+        if (g_reportPhotoBox.fileId == 0) {
+            if (const telim::data::PeerFull *full =
+                    g_session.peerFull(g_reportPhotoBox.chatId)) {
+                if (full->photoFileId != 0) {
+                    g_reportPhotoBox.fileId = full->photoFileId;
+                    g_reportPhotoBox.step =
+                        telim::completion::ReportPhotoStep::Reason;
+                }
+            }
+        }
+        telim::completion::ReportPhotoAction pa =
+            telim::completion::drawReportPhotoBox(ui, g_reportPhotoBox);
+        if (pa.submit) {
+            if (g_mock)
+                g_reportPhotoBox.step =
+                    telim::completion::ReportPhotoStep::Done;
+            else
+                telim::completion::requestReportPhoto(g_api,
+                                                      g_reportPhotoBox);
+        }
+        if (pa.close) g_reportPhotoBox.open = false;
+    }
+    // Unpin-all confirm (boxes tail-A). Live: send unpinAllChatMessages
+    // and clear pinned state only on its Ok (applyUpdates); mock:
+    // clear locally at once, labelled.
+    if (g_unpinAllBox.open) {
+        int res = telim::completion::drawUnpinAllBox(ui, g_unpinAllBox);
+        if (res == 1) {
+            if (g_mock) {
+                g_session.clearAllPinned(g_unpinAllBox.chatId);
+                if (g_unpinAllBox.chatId == g_selectedChatId) {
+                    g_historyState.pinnedMessageId = 0;
+                    g_historyState.pinnedText.clear();
+                }
+                cui_toast_ex(ui, "All messages unpinned (MOCK)", nullptr);
+            } else if (g_unpinAllPendingExtra == 0) {
+                g_unpinAllPendingChatId = g_unpinAllBox.chatId;
+                g_unpinAllPendingExtra =
+                    g_api.unpinAllChatMessages(g_unpinAllBox.chatId);
+            }
+        }
+    }
     if (g_newChatBoxOpen) {
         telim::boxes::PeerListBoxOpts opts;
         opts.title = "New message";
@@ -2680,6 +2811,53 @@ void drawOverlayBoxes(cui_ctx *ui) {
             (void)telim::boxesb::requestRingtones(g_api, g_ringtonesBox);
         int res = telim::boxesb::drawRingtonesBox(ui, g_ringtonesBox,
                                                   g_mock);
+        // Ringtone preview: download the sound file if needed, then
+        // play it through the audio engine at the slider volume.
+        // Mock/Default/No-sound have no file and play nothing.
+        if (g_ringtonesBox.previewStopRequested) {
+            g_ringtonesBox.previewStopRequested = false;
+            g_audio.stop(telim::media::AudioSlot::Voice);
+        }
+        if (!g_ringtonesBox.previewReadyPath.empty()) {
+            std::string path = g_ringtonesBox.previewReadyPath;
+            g_ringtonesBox.previewReadyPath.clear();
+            g_audio.setVolume(g_ringtonesBox.volume / 100.0f);
+            telim::media::TrackInfo info;
+            info.title = "Ringtone preview";
+            if (g_audio.playFile(telim::media::AudioSlot::Voice, path,
+                                 info))
+                g_ringtonesBox.status =
+                    g_audio.outputAvailable()
+                        ? "Playing preview."
+                        : "Preview clock running; no audio output "
+                          "device is available, so nothing is heard.";
+            else
+                g_ringtonesBox.status =
+                    "Preview failed: could not decode the sound file.";
+        }
+        if (g_ringtonesBox.previewRequested) {
+            g_ringtonesBox.previewRequested = false;
+            telim::boxesb::RingtonePreview preview =
+                telim::boxesb::ringtonePreviewFor(g_ringtonesBox);
+            using Action = telim::boxesb::RingtonePreviewAction;
+            if (g_mock || preview.action == Action::NoFile) {
+                g_ringtonesBox.status =
+                    g_mock ? "Mock preview: no sound played."
+                           : "Nothing to preview for Default / "
+                             "No sound.";
+            } else if (preview.action == Action::PlayLocal) {
+                g_ringtonesBox.previewReadyPath = preview.localPath;
+            } else if (preview.action == Action::Download) {
+                g_ringtonesBox.previewFileId = preview.fileId;
+                g_ringtonesBox.previewExtra = g_api.files().downloadFile(
+                    preview.fileId, 16, 0, 0, false);
+                g_ringtonesBox.status = "Downloading preview…";
+            } else {
+                g_ringtonesBox.status =
+                    "Preview unavailable: the server response carried "
+                    "no sound file for this ringtone.";
+            }
+        }
         if (g_ringtonesBox.uploadPending && !g_mock) {
             g_ringtonesBox.uploadPending = false;
             telim::Json file = telim::Json::makeObj();
@@ -2796,6 +2974,35 @@ void drawOverlayBoxes(cui_ctx *ui) {
                                                           g_usernameBox);
         }
         int res = telim::boxesb::drawUsernameBox(ui, g_usernameBox, g_mock);
+        if (g_usernameBox.togglePending) {
+            g_usernameBox.togglePending = false;
+            if (!g_mock) {
+                if (g_usernameBox.isSupergroup)
+                    (void)g_api.usernames()
+                        .toggleSupergroupUsernameIsActive(
+                            g_usernameBox.supergroupId,
+                            g_usernameBox.toggleName,
+                            g_usernameBox.toggleActive);
+                else
+                    (void)g_api.usernames().toggleUsernameIsActive(
+                        g_usernameBox.toggleName,
+                        g_usernameBox.toggleActive);
+            }
+        }
+        if (g_usernameBox.reorderPending) {
+            g_usernameBox.reorderPending = false;
+            if (!g_mock) {
+                std::vector<std::string> active =
+                    telim::boxesb::usernamesActiveNames(g_usernameBox);
+                if (g_usernameBox.isSupergroup)
+                    (void)g_api.usernames()
+                        .reorderSupergroupActiveUsernames(
+                            g_usernameBox.supergroupId, active);
+                else
+                    (void)g_api.usernames().reorderActiveUsernames(
+                        active);
+            }
+        }
         if (res == 1) {
             std::string name = g_usernameBox.field;
             if (!g_mock) {
@@ -4338,6 +4545,28 @@ void draw_features(cui_ctx *ui) {
     // Boxes group C: story drafts/privacy, reactions settings, star
     // gift, sticker creator, future owner (each guards on its own
     // state.open).
+    if (g_boxesCState.storyDraft.open) {
+        auto &draftBox = g_boxesCState.storyDraft;
+        if (draftBox.draftsPath.empty())
+            draftBox.draftsPath = telim::boxes_c::defaultStoryDraftsPath(
+                g_mock ? "mock" : g_accounts.activeId());
+        if (!draftBox.loadedFromDisk && !g_mock) {
+            draftBox.loadedFromDisk = true;
+            std::vector<telim::boxes_c::StoryDraft> loaded;
+            std::string loadErr;
+            if (telim::boxes_c::loadStoryDrafts(draftBox.draftsPath,
+                                                loaded, loadErr)) {
+                if (!loaded.empty()) {
+                    draftBox.drafts = loaded;
+                    draftBox.selected = 0;
+                    draftBox.editing = loaded.front();
+                    draftBox.notice = "Drafts loaded from disk.";
+                }
+            } else {
+                draftBox.notice = loadErr;
+            }
+        }
+    }
     telim::boxes_c::drawBoxesC(ui, g_boxesCState, &g_api, g_mock);
     // Instant View + export (gated on the state open flags).
     if (g_ivState.open)
@@ -5201,6 +5430,28 @@ int main(int argc, char **argv) {
         [](const std::string &password) {
             return g_api.tonWallet().getTonWalletSecretPhrase(password);
         };
+    // NFT images + pending-tx polling (wallet tail worker C): poll
+    // pending journal entries by msg_hash, download collectible
+    // thumbnail/image files through the Files manager, and render
+    // downloaded paths through the same cached thumbnailTexture
+    // path history thumbnails use. updateFile frames are observed
+    // by applyTonWalletUpdate without being consumed, so the
+    // Session file-progress mirror still receives them. In mock
+    // mode the wallet UI never calls these hooks.
+    g_walletState.requestTxByMsgHash =
+        [](const std::string &msgHashBase64) {
+            return g_api.tonWallet()
+                .getTonWalletTransactionByMsgHash(msgHashBase64);
+        };
+    g_walletState.downloadWalletFile =
+        [](int32_t fileId, int32_t priority) {
+            return g_api.files().downloadFile(fileId, priority, 0, 0,
+                                              false);
+        };
+    g_walletState.textureForPath =
+        [](cui_ctx *ui, const std::string &path) {
+            return thumbnailTexture(ui, path);
+        };
     // P2 media: history thumbnail callback (cached textures) and the
     // stories refresh flag (a getStory response rebuilds the viewer).
     g_historyState.mediaThumbnailFor = historyThumbnail;
@@ -5505,6 +5756,20 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (std::getenv("TELIM_DEBUG_REPORT_PHOTO"))
+        openReportPhotoBox(boxesAChatId);
+    if (std::getenv("TELIM_DEBUG_UNPIN_ALL")) {
+        if (const telim::data::Chat *c = g_session.chat(boxesAChatId)) {
+            if (!c->messages.empty()) {
+                int64_t mid = c->messages.front().id;
+                g_session.applyMessageIsPinned(boxesAChatId, mid, true);
+                g_historyState.pinnedMessageId = mid;
+                g_historyState.pinnedText = c->messages.front().text;
+                g_historyState.pinnedRequestedForChat = boxesAChatId;
+                openUnpinAllBox(boxesAChatId);
+            }
+        }
+    }
     if (std::getenv("TELIM_DEBUG_CALENDAR")) {
         if (const telim::data::Chat *c = g_session.chat(boxesAChatId)) {
             telim::completion::seedCalendarDays(g_historyState.calendar,
@@ -5791,14 +6056,23 @@ int main(int argc, char **argv) {
     // Boxes group C dev overrides (mock mode only): one trigger per
     // box/screen, each seeding mock data and opening that box so it can
     // be screenshotted without a network.
-        if (std::getenv("TELIM_DEBUG_STORY_DRAFT"))
+        if (std::getenv("TELIM_DEBUG_STORY_DRAFT")) {
             telim::boxes_c::seedMockStoryDrafts(g_boxesCState.storyDraft);
+            g_boxesCState.storyDraft.draftsPath =
+                telim::boxes_c::defaultStoryDraftsPath("mock");
+            g_boxesCState.storyDraft.loadedFromDisk = true;
+        }
         if (std::getenv("TELIM_DEBUG_STORY_PRIVACY"))
             telim::boxes_c::seedMockStoryPrivacy(g_boxesCState.storyPrivacy);
         if (std::getenv("TELIM_DEBUG_REACTIONS_SETTINGS"))
             telim::boxes_c::seedMockReactionsSettings(g_boxesCState.reactions);
-        if (std::getenv("TELIM_DEBUG_STAR_GIFT"))
+        if (const char *sg = std::getenv("TELIM_DEBUG_STAR_GIFT")) {
             telim::boxes_c::seedMockStarGifts(g_boxesCState.starGift);
+            std::string mode = sg;
+            if (mode == "auction") g_boxesCState.starGift.mode = 1;
+            else if (mode == "craft") g_boxesCState.starGift.mode = 2;
+            else if (mode == "onchain") g_boxesCState.starGift.mode = 3;
+        }
         if (std::getenv("TELIM_DEBUG_STICKER_CREATOR"))
             telim::boxes_c::seedMockStickerCreator(g_boxesCState.stickerCreator);
         if (std::getenv("TELIM_DEBUG_OWNER"))

@@ -85,20 +85,20 @@ struct Collectible {
     std::string address;
     bool onSale = false;
     // Mapped from tonNft (td_api.tl:2572); empty/0 for mock rows.
-    std::string description;
-    std::string collectionAddress;  // "" when unknown
-    std::string ownerAddress;
-    std::string index;  // index within the collection (decimal)
-    std::string attributes;  // "trait: value; ..." joined
+    std::string description{};
+    std::string collectionAddress{};  // "" when unknown
+    std::string ownerAddress{};
+    std::string index{};  // index within the collection (decimal)
+    std::string attributes{};  // "trait: value; ..." joined
     int64_t salePriceNano = 0;  // gift resale gram_amount, 0 = none
     // Image/thumbnail are photoSize objects: file id + local path
     // (path empty until TDLib downloads the file) + dimensions.
     int32_t imageFileId = 0;
-    std::string imageLocalPath;
+    std::string imageLocalPath{};
     int32_t imageWidth = 0;
     int32_t imageHeight = 0;
     int32_t thumbnailFileId = 0;
-    std::string thumbnailLocalPath;
+    std::string thumbnailLocalPath{};
 };
 
 struct WalletState {

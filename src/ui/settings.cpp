@@ -960,6 +960,13 @@ void drawNotifications(cui_ctx *ui, SettingsUiState &st, Session &session,
     }
 
     cui_separator(ui);
+    sectionTitle(ui, "Contacts");
+    disabledRow(ui, "Contact joined Telegram (silent)",
+                "TODO(P3): no contact-signup-silent function or "
+                "documented option exists in td_api.tl 1.8.71 "
+                "(addContact/importContacts carry no silent flag), "
+                "so this toggle stays disabled.");
+    cui_separator(ui);
     sectionTitle(ui, "Badge counter");
     bool includeMuted = store.badgeIncludeMuted();
     if (toggleRow(ui, "Include muted chats", &includeMuted, nullptr, hl,
@@ -1118,9 +1125,11 @@ void drawPrivacy(cui_ctx *ui, SettingsUiState &st, Session &session,
                 (void)api.requestPrivacyRules(kPrivacyRuleTypes[i]);
         }
     }
-    disabledRow(ui, "Top peers",
-                "TODO(P3): no toggleTopPeers/getTopPeers function exists "
-                "in td_api.tl 1.8.71.");
+    disabledRow(ui, "Suggest frequent contacts (top peers)",
+                "TODO(P3): getTopChats/removeTopChat exist in "
+                "td_api.tl 1.8.71, but there is no toggleTopPeers / "
+                "enable-disable function, so this switch cannot be "
+                "honoured and stays disabled.");
 
     cui_separator(ui);
     sectionTitle(ui, "Account");
@@ -1459,6 +1468,14 @@ void drawPasskeys(cui_ctx *ui, SettingsUiState &st, Session &session,
                             "TODO(P3): renameLoginPasskey does not exist "
                             "in td_api.tl 1.8.71 — remove and re-add to "
                             "rename.");
+                if (id && actionRow(ui, mock ? "Remove passkey (mock: "
+                                               "not sent)"
+                                             : "Remove passkey",
+                                    false, hl, "")) {
+                    if (!mock)
+                        (void)api.settings().removeLoginPasskey(
+                            id->asString());
+                }
             }
         }
     }
@@ -2025,7 +2042,12 @@ void drawBusiness(cui_ctx *ui, SettingsUiState &st, Session &session,
         cui_heading(ui, "Business", 2);
         note(ui, "Business features need a Premium subscription. The "
                  "screens below edit the server-side settings "
-                 "(setBusiness*, td_api.tl 16500+).");
+                 "(setBusiness*). There is no getBusinessAccount in "
+                 "td_api.tl 1.8.71: current business info arrives "
+                 "inside userFullInfo.business_info (location, "
+                 "opening hours, greeting/away, start page) and is "
+                 "shown on the profile; chat links/bot load via "
+                 "getBusinessChatLinks/getBusinessConnectedBot.");
         if (navRow(ui, "Away messages", "", hl, "business/away")) {
             st.businessFeature = 1;
         }

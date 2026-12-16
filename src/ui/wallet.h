@@ -43,6 +43,23 @@
 // wallet::SecureBytes for the session, the input buffer is wiped
 // after every import attempt, and it is never persisted or logged.
 //
+// NFT images + pending-tx polling (wallet tail worker C): collectible
+// rows request the tonNft thumbnail file and the preview requests the
+// image file (photoSize.photo, td_api.tl:2572/376) through the
+// downloadWalletFile hook (FilesManager::downloadFile); updateFile /
+// file frames are routed into state.nftImages by applyWalletFileUpdate
+// (non-consuming for updateFile — the Session still gets the frame),
+// and a downloaded path renders through the textureForPath hook
+// (main.cpp's cached thumbnailTexture, the same path history uses).
+// Loading / failed / no-image are shown as such; mock mode renders a
+// generated, labelled placeholder and never downloads. Pending
+// journal entries carrying a msg_hash are polled with
+// getTonWalletTransactionByMsgHash (td_api.tl:17757 — errors until
+// the transaction is finalized) on panel open and then on a bounded
+// backoff while the panel stays open; a finalized transaction
+// reconciles the journal entry (resolved, tx id, journal persisted)
+// and stops its polling, an error keeps it honestly pending.
+//
 // Mock mode: draw/open functions take `mock`; when true, state is
 // seeded from wallet::mockWalletState() and every value on screen is
 // labelled mock. Creation in mock mode is simulated with the demo
@@ -221,6 +238,73 @@ inline constexpr int32_t kWalletNftsPageLimit = 20;
 using TonWalletCreateFn = std::function<int64_t()>;
 using TonWalletSecretPhraseFn =
     std::function<int64_t(const std::string &password)>;
+// Live pending-tx poll hook (wallet tail worker C): calls
+// TonWalletManager::getTonWalletTransactionByMsgHash(msgHash) and
+// returns the @extra id, or 0 when no live transport is wired. The
+// msg_hash is passed verbatim as received in the
+// tonWalletTransferResult (bytes field, base64 in TDLib JSON; the
+// function parameter is msg_hash:string, td_api.tl:17757 — the live
+// encoding is unverified, the value is never re-encoded here).
+// Null in mock mode and in tests — no poll is issued then.
+using TonWalletPollFn =
+    std::function<int64_t(const std::string &msgHashBase64)>;
+// Live file-download hook: FilesManager::downloadFile(fileId,
+// priority, 0, 0, false); returns the @extra id or 0. Progress and
+// completion arrive as updateFile frames (td_api.tl:12078).
+using WalletDownloadFileFn =
+    std::function<int64_t(int32_t fileId, int32_t priority)>;
+// Cached-texture hook: main.cpp's thumbnailTexture (the history
+// thumbnail path — cui_image_load + FFmpeg fallback, cached per
+// path). Returns 0 when the file cannot be decoded. Null in tests.
+using WalletTextureFn =
+    std::function<cui_texture(cui_ctx *ui, const std::string &path)>;
+
+// One collectible image/thumbnail download, keyed by TDLib file id.
+// Ready only once updateFile reports is_downloading_completed with a
+// local path — a partial file is never rendered as the image.
+enum class NftImagePhase {
+    NoImage,       // tonNft carries no image/thumbnail file
+    NotRequested,  // file known, download not started (or mock)
+    Downloading,   // downloadFile issued / updateFile active
+    Ready,         // downloaded; localPath renderable
+    Failed,        // error frame, or retry bound exhausted
+};
+struct NftImageDownload {
+    int32_t fileId = 0;
+    NftImagePhase phase = NftImagePhase::NotRequested;
+    int64_t extra = 0;  // @extra of the in-flight downloadFile
+    std::string localPath;
+    std::string error;
+    int attempts = 0;
+    int64_t downloadedSize = 0;
+    int64_t totalSize = 0;  // file.size / expected_size, 0 = unknown
+};
+// Bounded retries: at most this many download attempts per file;
+// manual retry (retryCollectibleImage) is the only re-issue path and
+// it stops at the bound.
+inline constexpr int kNftImageMaxAttempts = 3;
+
+// One pending journal entry's msg_hash poll schedule. attempts counts
+// completed polls that did not finalize the transaction; exhausted
+// stops automatic polling (manual retry via retryTxPoll).
+struct TxPoll {
+    std::string operationId;
+    std::string msgHashBase64;
+    int64_t extra = 0;  // @extra of the in-flight poll, 0 = none
+    int attempts = 0;
+    int64_t nextPollMs = 0;  // steady-clock ms; 0 = due now
+    std::string lastError;
+    bool exhausted = false;
+};
+// Bounded backoff while the panel is open: 5s, 10s, 20s, 40s, then
+// 60s, at most kTxPollMaxAttempts automatic polls per entry.
+// Exhaustion is sticky across panel close/reopen; only the manual
+// retry (retryTxPoll) re-arms automatic polling.
+inline constexpr int kTxPollMaxAttempts = 12;
+inline constexpr int64_t kTxPollBaseDelayMs = 5000;
+inline constexpr int64_t kTxPollMaxDelayMs = 60000;
+// At most this many polls in flight at once.
+inline constexpr size_t kTxPollMaxInFlight = 4;
 
 // One journalled send (wallet.md §7 item 8: sends are journalled
 // with operation ids and reconciled later). Persisted across
@@ -420,6 +504,16 @@ struct WalletUiState {
     std::string nftsError;
     TonWalletCreateFn createWallet;         // live hook, null in mock
     TonWalletSecretPhraseFn requestSecretPhrase;  // live, null in mock
+    // NFT image downloads + pending-tx polling (wallet tail worker
+    // C). Hooks are live-only (null in mock/tests); nftImages is
+    // keyed by file id, txPolls by journal operation id.
+    TonWalletPollFn requestTxByMsgHash;     // live hook, null in mock
+    WalletDownloadFileFn downloadWalletFile;  // live, null in mock
+    WalletTextureFn textureForPath;  // main thumbnailTexture cache
+    std::vector<NftImageDownload> nftImages;
+    std::vector<TxPoll> txPolls;
+    int64_t txPollNowMs = 0;  // last pollPendingTransactions clock
+    cui_texture mockNftTexture = 0;  // generated mock placeholder
     // Wallet sequence number (replay protection): the v4R2 contract
     // accepts exactly the current seqno and increments it on
     // execution, so a send must be built with a freshly fetched one.
@@ -563,7 +657,8 @@ void closeWallet(WalletUiState &state);
 //   "send-pending"       panel showing a pending transfer (msg hash)
 //   "tx"                 transaction details (first history row)
 //   "collectibles"       panel on the Collectibles tab
-//   "collectible"        collectible preview (first item)
+//   "collectible"        collectible preview (first item, mock image)
+//   "collectible-no-image" collectible preview (no-image item)
 //   "staking"            staking intro
 //   "phrase"             phrase warning box
 //   "backup"             backup hub
@@ -765,6 +860,53 @@ std::optional<wallet::WalletSigner> loadStateSigner(
 // when no live transport is wired or a page is already in flight.
 bool requestWalletHistory(WalletUiState &state, bool loadMore = false);
 bool requestWalletNfts(WalletUiState &state, bool loadMore = false);
+
+// ---------------------------------------------------------------- NFT images
+// Ensures the collectible's image is on its way: detail=true picks
+// the tonNft image file (thumbnail as fallback), detail=false the
+// thumbnail (image as fallback). Issues downloadFile once per file
+// id (rows priority 8, detail 16) when live; mock mode and a missing
+// hook issue nothing and report NotRequested/NoImage honestly. A
+// file already downloaded (local path mapped from tonNfts) reports
+// Ready without a request. Safe to call every frame.
+NftImagePhase ensureCollectibleImage(WalletUiState &state,
+                                     const wallet::Collectible &c,
+                                     bool detail, bool mock);
+// Manual retry after a failure; false when the retry bound is spent
+// or there is nothing to retry. The only path that re-issues a
+// failed download — ensureCollectibleImage never loops on failure.
+bool retryCollectibleImage(WalletUiState &state,
+                           const wallet::Collectible &c, bool detail);
+// Renderable local path for the collectible ("" unless Ready).
+std::string collectibleImagePath(const WalletUiState &state,
+                                 const wallet::Collectible &c,
+                                 bool detail);
+// Tracked download for a file id, or nullptr. (Tests / panel notes.)
+const NftImageDownload *nftImageDownload(const WalletUiState &state,
+                                         int32_t fileId);
+// Routes an updateFile frame (td_api.tl:12078) or a downloadFile
+// `file` response into state.nftImages + the matching collectibles'
+// local paths. Returns true when the file id is tracked. Callers
+// must NOT consume updateFile on true — the Session's file-progress
+// mirror still needs it (applyTonWalletUpdate returns false for it).
+bool applyWalletFileUpdate(WalletUiState &state, const Json &frame);
+
+// ---------------------------------------------------------------- tx polling
+// Backoff after `attempts` unfinalized polls (pure; attempts>=1).
+int64_t txPollDelayMs(int attempts);
+// Issues due msg_hash polls for unresolved journal entries. Called
+// on panel open and per frame while the panel is open (live only);
+// a closed panel polls nothing. nowMs is a steady-clock millisecond
+// reading (injected for tests). Returns polls issued. Entries with
+// no msg_hash (submit result not back yet) and resolved entries are
+// never polled; exhausted entries wait for retryTxPoll.
+int pollPendingTransactions(WalletUiState &state, int64_t nowMs);
+// Manual retry: clears the exhausted bound for one entry and makes
+// it due immediately. False when no such poll exists.
+bool retryTxPoll(WalletUiState &state, const std::string &operationId);
+// Tracked poll for an operation id, or nullptr. (Tests / panel.)
+const TxPoll *txPollFor(const WalletUiState &state,
+                        const std::string &operationId);
 
 // TDLib routing (called from main.cpp's update pump, same pattern as
 // calls::applyUpdateCall). Returns true when the frame was consumed.

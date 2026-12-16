@@ -79,6 +79,27 @@ std::string openingHoursSummary(const Json *hours) {
     return buf;
 }
 
+// Largest-size file id of a chatPhoto (td_api.tl:1152): sizes are
+// photoSize objects whose `photo` is a file; reportChatPhoto takes
+// that file id ("only full photos from chatPhoto"). 0 when absent.
+int32_t chatPhotoFileId(const Json *photo) {
+    if (!photo || !photo->isObject()) return 0;
+    const Json *sizes = photo->find("sizes");
+    if (!sizes || !sizes->isArray()) return 0;
+    int32_t best = 0;
+    int64_t bestArea = -1;
+    for (const Json &sz : sizes->arr) {
+        const Json *f = sz.find("photo");
+        if (!f || !f->isObject()) continue;
+        int64_t area = fInt(sz, "width") * fInt(sz, "height");
+        if (area >= bestArea) {
+            bestArea = area;
+            best = (int32_t)fInt(*f, "id");
+        }
+    }
+    return best;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- full info
@@ -99,6 +120,7 @@ data::PeerFull peerFullFromUserFullInfo(int64_t userId, const Json &fullInfo) {
     if (!out.usernames.empty()) out.link = "t.me/" + out.usernames[0];
     out.birthday = birthdateStr(fullInfo.find("birthdate"));
     out.personalChatId = fInt(fullInfo, "personal_chat_id");
+    out.photoFileId = chatPhotoFileId(fullInfo.find("photo"));
     out.giftCount = fInt(fullInfo, "gift_count");
     out.groupInCommonCount = fInt(fullInfo, "group_in_common_count");
     const Json *mainTab = fullInfo.find("main_profile_tab");
@@ -118,6 +140,7 @@ data::PeerFull peerFullFromSupergroupFullInfo(int64_t chatId,
     data::PeerFull out;
     out.peerId = chatId;
     out.bio = plainText(fullInfo.find("description"));
+    out.photoFileId = chatPhotoFileId(fullInfo.find("photo"));
     out.memberCount = fInt(fullInfo, "member_count");
     out.adminCount = fInt(fullInfo, "administrator_count");
     out.giftCount = fInt(fullInfo, "gift_count");
@@ -139,6 +162,7 @@ data::PeerFull peerFullFromBasicGroupFullInfo(int64_t chatId,
     data::PeerFull out;
     out.peerId = chatId;
     out.bio = plainText(fullInfo.find("description"));
+    out.photoFileId = chatPhotoFileId(fullInfo.find("photo"));
     // basicGroupFullInfo has NO member_count field (td_api.tl:3492) —
     // the member count is the members array's size.
     const Json *members = fullInfo.find("members");

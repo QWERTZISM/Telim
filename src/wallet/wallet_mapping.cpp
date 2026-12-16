@@ -63,17 +63,26 @@ void setNftAnnotation(TxItem &row, const Json &type) {
 
 // photoSize (td_api.tl:376): {type, photo:file, width, height,
 // progressive_sizes}; file (td_api.tl:346): {id, size, expected_size,
-// local:localFile, remote}; localFile.path is "" until downloaded.
+// local:localFile, remote}. localFile.path (td_api.tl:325) names the
+// cache file even while the download is still running, so the path
+// is only exposed once is_downloading_completed — a partial file is
+// never presented as the downloaded image (wallet tail worker C).
+void setFileIdAndPath(const Json *file, int32_t &fileId,
+                      std::string &path) {
+    if (!file) return;
+    fileId = static_cast<int32_t>(intField(*file, "id"));
+    if (const Json *local = objField(*file, "local")) {
+        if (boolField(*local, "is_downloading_completed"))
+            path = strField(*local, "path");
+    }
+}
+
 void setPhotoSize(const Json *size, int32_t &fileId, std::string &path,
                   int32_t *width, int32_t *height) {
     if (!size) return;
     if (width) *width = static_cast<int32_t>(intField(*size, "width"));
     if (height) *height = static_cast<int32_t>(intField(*size, "height"));
-    const Json *file = objField(*size, "photo");
-    if (!file) return;
-    fileId = static_cast<int32_t>(intField(*file, "id"));
-    if (const Json *local = objField(*file, "local"))
-        path = strField(*local, "path");
+    setFileIdAndPath(objField(*size, "photo"), fileId, path);
 }
 
 }  // namespace

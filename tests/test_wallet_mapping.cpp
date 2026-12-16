@@ -13,11 +13,14 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <utility>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 #include "json.h"
 #include "ui/wallet.h"
+#include "wallet/journal.h"
 #include "wallet/wallet_mapping.h"
 
 static int failures = 0;
@@ -574,6 +577,367 @@ void testWiring() {
     endSection("wiring: panel open / responses / load-more / error");
 }
 
+
+// Wallet tail worker C: NFT image download/render state machine.
+// Fake download hook only — no network, no real file is fetched.
+void testNftImageDownload() {
+    beginSection("nft image: download / updateFile / retry bound");
+    walletui::WalletUiState state;
+    std::vector<std::pair<int32_t, int32_t>> downloads;
+    int64_t nextExtra = 500;
+    state.downloadWalletFile = [&](int32_t fileId, int32_t priority) {
+        downloads.emplace_back(fileId, priority);
+        return nextExtra++;
+    };
+    Collectible gift =
+        telim::wallet::parseTonNft(parse(kNftGift));
+    state.data.collectibles = {gift};
+    const Collectible &c = state.data.collectibles[0];
+
+    // Row thumbnail already downloaded in the fixture: Ready, and
+    // no downloadFile is issued for it.
+    CHECK(walletui::ensureCollectibleImage(state, c, false, false) ==
+          walletui::NftImagePhase::Ready);
+    CHECK(downloads.empty());
+    CHECK(walletui::collectibleImagePath(state, c, false) ==
+          "/tmp/thumb.jpg");
+
+    // Detail image (file 101, not downloaded): one download at
+    // detail priority; re-ensuring every frame does not re-issue.
+    CHECK(walletui::ensureCollectibleImage(state, c, true, false) ==
+          walletui::NftImagePhase::Downloading);
+    CHECK(downloads.size() == 1 && downloads[0].first == 101 &&
+          downloads[0].second == 16);
+    CHECK(walletui::ensureCollectibleImage(state, c, true, false) ==
+          walletui::NftImagePhase::Downloading);
+    CHECK(downloads.size() == 1);
+    CHECK(walletui::collectibleImagePath(state, c, true).empty());
+
+    // updateFile progress (td_api.tl:12078/325): observed, NOT
+    // consumed (Session mirror still needs it); the partial path is
+    // never exposed as renderable.
+    const char *progress =
+        R"({"@type":"updateFile","file":{"@type":"file","id":101,)"
+        R"("size":5000,"expected_size":5000,"local":{"@type":"localFile",)"
+        R"("path":"/tmp/partial.jpg","can_be_downloaded":true,)"
+        R"("can_be_deleted":false,"is_downloading_active":true,)"
+        R"("is_downloading_completed":false,"download_offset":0,)"
+        R"("downloaded_prefix_size":2500,"downloaded_size":2500},)"
+        R"("remote":{"@type":"remoteFile","id":"r1","unique_id":"u1",)"
+        R"("is_uploading_active":false,"is_uploading_completed":true,)"
+        R"("uploaded_size":5000}}})";
+    CHECK(!walletui::applyTonWalletUpdate(state, parse(progress)));
+    const walletui::NftImageDownload *dl =
+        walletui::nftImageDownload(state, 101);
+    CHECK(dl && dl->phase == walletui::NftImagePhase::Downloading);
+    CHECK(dl && dl->downloadedSize == 2500 && dl->totalSize == 5000);
+    CHECK(walletui::collectibleImagePath(state, c, true).empty());
+    CHECK(c.imageLocalPath.empty());
+
+    // Completion lands the path in state + collectible.
+    std::string done = progress;
+    done.replace(done.find("/tmp/partial.jpg"), 16, "/tmp/nft101.jpg");
+    done.replace(done.find("\"is_downloading_active\":true"), 28,
+                 "\"is_downloading_active\":false");
+    done.replace(done.find("\"is_downloading_completed\":false"), 32,
+                 "\"is_downloading_completed\":true");
+    CHECK(!walletui::applyTonWalletUpdate(state, parse(done.c_str())));
+    dl = walletui::nftImageDownload(state, 101);
+    CHECK(dl && dl->phase == walletui::NftImagePhase::Ready);
+    CHECK(walletui::collectibleImagePath(state, c, true) ==
+          "/tmp/nft101.jpg");
+    CHECK(c.imageLocalPath == "/tmp/nft101.jpg");
+
+    // An untracked file is not ours.
+    CHECK(!walletui::applyWalletFileUpdate(
+        state, parse(R"({"@type":"updateFile","file":{"@type":"file",)"
+                     R"("id":999,"size":1,"expected_size":1,"local":)"
+                     R"({"@type":"localFile","path":"/tmp/x.jpg",)"
+                     R"("can_be_downloaded":true,"can_be_deleted":true,)"
+                     R"("is_downloading_active":false,)"
+                     R"("is_downloading_completed":true,)"
+                     R"("download_offset":0,"downloaded_prefix_size":1,)"
+                     R"("downloaded_size":1},"remote":null}})")));
+
+    // Failure + bounded manual retry (ensure never loops on failure).
+    Collectible failing;
+    failing.name = "Failing NFT";
+    failing.imageFileId = 201;
+    state.data.collectibles.push_back(failing);
+    const Collectible &f = state.data.collectibles.back();
+    CHECK(walletui::ensureCollectibleImage(state, f, true, false) ==
+          walletui::NftImagePhase::Downloading);
+    for (int attempt = 1; attempt <= walletui::kNftImageMaxAttempts;
+         attempt++) {
+        const walletui::NftImageDownload *cur =
+            walletui::nftImageDownload(state, 201);
+        CHECK(cur && cur->attempts == attempt);
+        std::string err =
+            std::string(R"({"@type":"error","@extra":)") +
+            std::to_string(cur->extra) +
+            R"(,"code":400,"message":"FILE_DOWNLOAD_FAILED"})";
+        CHECK(walletui::applyTonWalletResponse(state,
+                                               parse(err.c_str())));
+        cur = walletui::nftImageDownload(state, 201);
+        CHECK(cur && cur->phase == walletui::NftImagePhase::Failed);
+        CHECK(cur && cur->error == "FILE_DOWNLOAD_FAILED");
+        size_t issued = downloads.size();
+        CHECK(walletui::ensureCollectibleImage(state, f, true,
+                                               false) ==
+              walletui::NftImagePhase::Failed);
+        CHECK(downloads.size() == issued);  // no frame-loop retry
+        if (attempt < walletui::kNftImageMaxAttempts)
+            CHECK(walletui::retryCollectibleImage(state, f, true));
+    }
+    CHECK(!walletui::retryCollectibleImage(state, f, true));
+
+    // downloadFile `file` response also completes a download.
+    Collectible direct;
+    direct.name = "Direct NFT";
+    direct.thumbnailFileId = 301;
+    state.data.collectibles.push_back(direct);
+    const Collectible &d = state.data.collectibles.back();
+    CHECK(walletui::ensureCollectibleImage(state, d, false, false) ==
+          walletui::NftImagePhase::Downloading);
+    CHECK(downloads.back().first == 301 &&
+          downloads.back().second == 8);  // row priority
+    const walletui::NftImageDownload *directDl =
+        walletui::nftImageDownload(state, 301);
+    std::string fileFrame =
+        std::string(R"({"@type":"file","@extra":)") +
+        std::to_string(directDl->extra) +
+        R"(,"id":301,"size":10,"expected_size":10,"local":)"
+        R"({"@type":"localFile","path":"/tmp/nft301.jpg",)"
+        R"("can_be_downloaded":true,"can_be_deleted":true,)"
+        R"("is_downloading_active":false,)"
+        R"("is_downloading_completed":true,"download_offset":0,)"
+        R"("downloaded_prefix_size":10,"downloaded_size":10},)"
+        R"("remote":null})";
+    CHECK(walletui::applyTonWalletResponse(state,
+                                           parse(fileFrame.c_str())));
+    CHECK(walletui::collectibleImagePath(state, d, false) ==
+          "/tmp/nft301.jpg");
+
+    // No image at all / mock / no live transport: honest phases,
+    // nothing issued.
+    Collectible plain = telim::wallet::parseTonNft(parse(kNftPlain));
+    size_t issued = downloads.size();
+    CHECK(walletui::ensureCollectibleImage(state, plain, true,
+                                           false) ==
+          walletui::NftImagePhase::NoImage);
+    Collectible mockItem;
+    mockItem.imageFileId = 9001;
+    CHECK(walletui::ensureCollectibleImage(state, mockItem, true,
+                                           true) ==
+          walletui::NftImagePhase::NotRequested);
+    CHECK(downloads.size() == issued);
+    walletui::WalletUiState bare;
+    CHECK(walletui::ensureCollectibleImage(bare, mockItem, true,
+                                           false) ==
+          walletui::NftImagePhase::NotRequested);
+    const walletui::NftImageDownload *bareDl =
+        walletui::nftImageDownload(bare, 9001);
+    CHECK(bareDl && !bareDl->error.empty());
+
+    // Mapping: a local path without is_downloading_completed is a
+    // partial file and must not be exposed (td_api.tl:325).
+    std::string partial = kNftGift;
+    partial.replace(partial.find("\"path\": \"\""), 10,
+                    "\"path\": \"/tmp/partial.jpg\"");
+    Collectible partialNft =
+        telim::wallet::parseTonNft(parse(partial.c_str()));
+    CHECK(partialNft.imageFileId == 101);
+    CHECK(partialNft.imageLocalPath.empty());
+    endSection("nft image: download / updateFile / retry bound");
+}
+
+// Wallet tail worker C: getTonWalletTransactionByMsgHash polling.
+// Fake poll hook + injected clock; schema fixtures only, no network.
+std::string pollErrorFrame(int64_t extra, const char *message) {
+    return std::string(R"({"@type":"error","@extra":)") +
+           std::to_string(extra) + R"(,"code":400,"message":")" +
+           message + "\"}";
+}
+
+void testTxPolling() {
+    beginSection("tx polling: backoff / reconcile / bound");
+    CHECK(walletui::txPollDelayMs(1) == 5000);
+    CHECK(walletui::txPollDelayMs(2) == 10000);
+    CHECK(walletui::txPollDelayMs(3) == 20000);
+    CHECK(walletui::txPollDelayMs(4) == 40000);
+    CHECK(walletui::txPollDelayMs(5) == 60000);
+    CHECK(walletui::txPollDelayMs(9) == 60000);
+
+    const std::string journalPath = "/tmp/telim-tailc-journal.json";
+    std::remove(journalPath.c_str());
+    walletui::WalletUiState state;
+    state.panelOpen = true;
+    state.journalPath = journalPath;
+    state.journalLoaded = true;  // do not read a stale file
+    std::vector<std::string> polled;
+    int64_t nextExtra = 700;
+    state.requestTxByMsgHash = [&](const std::string &msgHash) {
+        polled.push_back(msgHash);
+        return nextExtra++;
+    };
+    walletui::PendingSend pending;
+    pending.operationId = "op-1";
+    pending.recipientAddress = "EQPeer111";
+    pending.amountNano = 1500000000LL;
+    pending.msgHashBase64 = "TU9DS0hBU0g=";
+    state.pendingSends.push_back(pending);
+    walletui::PendingSend resolved = pending;
+    resolved.operationId = "op-2";
+    resolved.msgHashBase64 = "UkVTT0xWRUQ=";
+    resolved.resolved = true;
+    state.pendingSends.push_back(resolved);
+    walletui::PendingSend noHash = pending;
+    noHash.operationId = "op-3";
+    noHash.msgHashBase64.clear();
+    state.pendingSends.push_back(noHash);
+    TxItem row;
+    row.id = "op-1";
+    row.status = "Pending";
+    row.amountNano = pending.amountNano;
+    state.data.history.push_back(row);
+    state.sendOutcome = walletui::SendOutcome::Pending;
+    state.sendMsgHash = pending.msgHashBase64;
+
+    // Panel-open poll: only the unresolved entry with a msg_hash.
+    CHECK(walletui::pollPendingTransactions(state, 1000) == 1);
+    CHECK(polled.size() == 1 && polled[0] == "TU9DS0hBU0g=");
+    CHECK(walletui::pollPendingTransactions(state, 1000) == 0);
+
+    // Not finalized yet (the scheme's error): stays pending, backs
+    // off 5s, and is not re-polled early.
+    int64_t extra = walletui::txPollFor(state, "op-1")->extra;
+    CHECK(walletui::applyTonWalletResponse(
+        state, parse(pollErrorFrame(extra, "NOT_FINALIZED").c_str())));
+    CHECK(!state.pendingSends[0].resolved);
+    const walletui::TxPoll *poll = walletui::txPollFor(state, "op-1");
+    CHECK(poll && poll->attempts == 1 && !poll->exhausted);
+    CHECK(poll && poll->lastError == "NOT_FINALIZED");
+    CHECK(poll && poll->nextPollMs == 6000);
+    CHECK(walletui::pollPendingTransactions(state, 5999) == 0);
+    CHECK(walletui::pollPendingTransactions(state, 6000) == 1);
+
+    // Finalized success reconciles: resolved + tx id, history row
+    // replaced by the mapped transaction, journal persisted, and
+    // polling stops for the entry.
+    extra = walletui::txPollFor(state, "op-1")->extra;
+    std::string finalTx =
+        std::string(R"({"@type":"tonWalletTransaction","@extra":)") +
+        std::to_string(extra) +
+        R"(,"id":"tx-final","peer_address":"EQPeer111",)"
+        R"("peer_user_id":0,"peer_domain":"","date":1765000000,)"
+        R"("fee_amount":"12000000","is_suspected_spam":false,)"
+        R"("state":{"@type":"tonWalletTransactionStateSucceeded",)"
+        R"("tx_hash":"hash-final"},)"
+        R"("type":{"@type":"tonWalletTransactionTypeTransfer",)"
+        R"("amount":"-1500000000","is_gasless":false,"comment":"",)"
+        R"("is_comment_encrypted":false}})";
+    CHECK(walletui::applyTonWalletResponse(state,
+                                           parse(finalTx.c_str())));
+    CHECK(state.pendingSends[0].resolved);
+    CHECK(state.pendingSends[0].txId == "tx-final");
+    CHECK(state.data.history.size() == 1);
+    CHECK(state.data.history[0].id == "tx-final");
+    CHECK(state.data.history[0].status == "Success");
+    CHECK(state.data.history[0].txHash == "hash-final");
+    CHECK(state.sendOutcome == walletui::SendOutcome::Submitted);
+    CHECK(walletui::txPollFor(state, "op-1") == nullptr);
+    CHECK(walletui::pollPendingTransactions(state, 999999) == 0);
+    std::vector<telim::wallet::JournalEntry> saved;
+    CHECK(telim::wallet::loadJournalFile(journalPath, saved) ==
+          telim::wallet::JournalLoadStatus::Loaded);
+    CHECK(saved.size() == 3 && saved[0].resolved &&
+          saved[0].txId == "tx-final");
+    std::remove(journalPath.c_str());
+
+    // On-chain failure finalizes as Failed, never as sent.
+    walletui::WalletUiState failedState;
+    failedState.panelOpen = true;
+    failedState.requestTxByMsgHash =
+        [](const std::string &) { return int64_t{800}; };
+    walletui::PendingSend failedSend = pending;
+    failedSend.operationId = "op-9";
+    failedState.pendingSends.push_back(failedSend);
+    TxItem failedRow;
+    failedRow.id = "op-9";
+    failedRow.status = "Pending";
+    failedState.data.history.push_back(failedRow);
+    CHECK(walletui::pollPendingTransactions(failedState, 0) == 1);
+    std::string failedTx =
+        R"({"@type":"tonWalletTransaction","@extra":800,"id":"tx-f",)"
+        R"("peer_address":"EQPeer111","peer_user_id":0,"peer_domain":"",)"
+        R"("date":1765000000,"fee_amount":"0","is_suspected_spam":false,)"
+        R"("state":{"@type":"tonWalletTransactionStateFailed"},)"
+        R"("type":{"@type":"tonWalletTransactionTypeTransfer",)"
+        R"("amount":"-1500000000","is_gasless":false,"comment":"",)"
+        R"("is_comment_encrypted":false}})";
+    CHECK(walletui::applyTonWalletResponse(failedState,
+                                           parse(failedTx.c_str())));
+    CHECK(failedState.pendingSends[0].resolved);
+    CHECK(failedState.data.history[0].status == "Failed");
+    CHECK(failedState.sendOutcome != walletui::SendOutcome::Submitted);
+
+    // Unknown state: never guessed — stays pending on the backoff.
+    walletui::WalletUiState unknownState;
+    unknownState.panelOpen = true;
+    unknownState.requestTxByMsgHash =
+        [](const std::string &) { return int64_t{810}; };
+    unknownState.pendingSends.push_back(pending);
+    CHECK(walletui::pollPendingTransactions(unknownState, 0) == 1);
+    std::string unknownTx = failedTx;
+    unknownTx.replace(unknownTx.find("@extra\":800"), 11,
+                      "@extra\":810");
+    unknownTx.replace(
+        unknownTx.find("tonWalletTransactionStateFailed"), 31,
+        "tonWalletTransactionStatePending");
+    CHECK(walletui::applyTonWalletResponse(unknownState,
+                                           parse(unknownTx.c_str())));
+    CHECK(!unknownState.pendingSends[0].resolved);
+    CHECK(walletui::txPollFor(unknownState, "op-1")->attempts == 1);
+
+    // Bound: kTxPollMaxAttempts unfinalized polls exhaust automatic
+    // polling; manual retry re-arms it. A closed panel polls nothing.
+    walletui::WalletUiState boundState;
+    boundState.panelOpen = true;
+    int64_t boundExtra = 900;
+    boundState.requestTxByMsgHash =
+        [&](const std::string &) { return boundExtra++; };
+    boundState.pendingSends.push_back(pending);
+    int64_t now = 0;
+    for (int i = 0; i < walletui::kTxPollMaxAttempts; i++) {
+        CHECK(walletui::pollPendingTransactions(boundState, now) == 1);
+        int64_t e = walletui::txPollFor(boundState, "op-1")->extra;
+        CHECK(walletui::applyTonWalletResponse(
+            boundState,
+            parse(pollErrorFrame(e, "NOT_FINALIZED").c_str())));
+        const walletui::TxPoll *p =
+            walletui::txPollFor(boundState, "op-1");
+        now = p->nextPollMs;
+    }
+    const walletui::TxPoll *exhausted =
+        walletui::txPollFor(boundState, "op-1");
+    CHECK(exhausted && exhausted->exhausted);
+    CHECK(exhausted &&
+          exhausted->attempts == walletui::kTxPollMaxAttempts);
+    CHECK(walletui::pollPendingTransactions(boundState, now + 3600000) ==
+          0);
+    CHECK(!boundState.pendingSends[0].resolved);
+    CHECK(walletui::retryTxPoll(boundState, "op-1"));
+    CHECK(walletui::pollPendingTransactions(boundState, now) == 1);
+    boundState.panelOpen = false;
+    // In-flight answer may still land, but no new poll is issued.
+    int64_t e = walletui::txPollFor(boundState, "op-1")->extra;
+    CHECK(walletui::applyTonWalletResponse(
+        boundState, parse(pollErrorFrame(e, "NOT_FINALIZED").c_str())));
+    CHECK(walletui::pollPendingTransactions(boundState, now + 3600000) ==
+          0);
+    endSection("tx polling: backoff / reconcile / bound");
+}
+
 }  // namespace
 
 int main() {
@@ -585,6 +949,8 @@ int main() {
     testHistoryPage();
     testNftPage();
     testWiring();
+    testNftImageDownload();
+    testTxPolling();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

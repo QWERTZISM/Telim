@@ -88,6 +88,26 @@ int64_t ringtonesSelectedSoundId(const RingtonesState &state) {
     return state.sounds[idx].id;
 }
 
+RingtonePreview ringtonePreviewFor(const RingtonesState &state) {
+    RingtonePreview out;
+    float v = state.volume / 100.0f;
+    out.volume01 = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+    if (state.selected < 2) return out;  // Default / No sound: no file
+    size_t idx = (size_t)(state.selected - 2);
+    if (idx >= state.sounds.size()) return out;
+    const RingtoneRow &row = state.sounds[idx];
+    out.fileId = row.fileId;
+    out.localPath = row.localPath;
+    if (row.mock) return out;  // labelled mock: never fake a sound
+    if (!row.localPath.empty() && row.downloadComplete)
+        out.action = RingtonePreviewAction::PlayLocal;
+    else if (row.fileId != 0)
+        out.action = RingtonePreviewAction::Download;
+    else
+        out.action = RingtonePreviewAction::Unavailable;
+    return out;
+}
+
 int64_t requestRingtones(ApiWrap &api, RingtonesState &state) {
     if (state.pendingExtra != 0) return 0;
     int64_t ex = api.ringtones().getSavedNotificationSounds();
@@ -96,6 +116,53 @@ int64_t requestRingtones(ApiWrap &api, RingtonesState &state) {
 }
 
 bool applyRingtonesResponse(RingtonesState &state, const Json &frame) {
+    // Preview download: the downloadFile response (file, matched by
+    // @extra) and updateFile frames (matched by file id; fields are
+    // under file.local — reading them off `file` was the old bug).
+    if (state.previewFileId != 0 &&
+        (frameType(frame) == "file" || frameType(frame) == "updateFile")) {
+        const Json *file = frameType(frame) == "updateFile"
+                               ? frame.find("file")
+                               : &frame;
+        bool mine = state.previewExtra != 0 &&
+                    frameExtra(frame) == state.previewExtra;
+        if (file && file->find("id") &&
+            (int32_t)file->find("id")->asInt() == state.previewFileId)
+            mine = true;
+        if (mine && file) {
+            const Json *local = file->find("local");
+            std::string path;
+            bool complete = false;
+            if (local) {
+                if (const Json *v = local->find("path"))
+                    path = v->asString();
+                if (const Json *v =
+                        local->find("is_downloading_completed"))
+                    complete = v->asBool();
+            }
+            for (RingtoneRow &row : state.sounds) {
+                if (row.fileId == state.previewFileId) {
+                    if (!path.empty()) row.localPath = path;
+                    row.downloadComplete = complete;
+                }
+            }
+            if (complete && !path.empty()) {
+                state.previewReadyPath = path;  // main.cpp plays it
+                state.previewFileId = 0;
+                state.previewExtra = 0;
+                state.status = "Preview ready.";
+            }
+            return true;
+        }
+        if (frameType(frame) == "file") return false;
+    }
+    if (state.previewExtra != 0 && frameExtra(frame) == state.previewExtra &&
+        frameType(frame) == "error") {
+        state.previewExtra = 0;
+        state.previewFileId = 0;
+        state.status = "Preview download failed: " + frameError(frame);
+        return true;
+    }
     if (state.uploadExtra != 0 && frameExtra(frame) == state.uploadExtra) {
         state.uploadExtra = 0;
         if (frameType(frame) == "notificationSound") {
@@ -106,6 +173,9 @@ bool applyRingtonesResponse(RingtonesState &state, const Json &frame) {
                 row.id = info.id;
                 row.name = api::ringtoneDisplayName(info);
                 row.duration = info.duration;
+                row.fileId = info.fileId;
+                row.localPath = info.localPath;
+                row.downloadComplete = info.downloadComplete;
                 state.sounds.push_back(row);
                 state.selected = (int)state.sounds.size() + 1;
                 state.status = "Ringtone uploaded and selected.";
@@ -128,6 +198,9 @@ bool applyRingtonesResponse(RingtonesState &state, const Json &frame) {
             row.id = info.id;
             row.name = api::ringtoneDisplayName(info);
             row.duration = info.duration;
+            row.fileId = info.fileId;
+            row.localPath = info.localPath;
+            row.downloadComplete = info.downloadComplete;
             state.sounds.push_back(row);
         }
         // The previously chosen sound may be gone: fall back to
@@ -144,9 +217,9 @@ bool applyRingtonesResponse(RingtonesState &state, const Json &frame) {
 
 void seedMockRingtones(RingtonesState &state) {
     state.sounds = {
-        {1001, "Morning Chime", 2, true},
-        {1002, "Soft Bell", 3, true},
-        {1003, "Voice message 2026-12-09", 1, true},
+        {1001, "Morning Chime", 2, true, 0, "", false},
+        {1002, "Soft Bell", 3, true, 0, "", false},
+        {1003, "Voice message 2026-12-09", 1, true, 0, "", false},
     };
     state.loaded = true;
     state.selected = 2;  // pre-select the first mock sound
@@ -212,8 +285,10 @@ int drawRingtonesBox(cui_ctx *ui, RingtonesState &state, bool mock) {
                 if (slash != std::string::npos) base = base.substr(slash + 1);
                 RingtoneRow row;
                 row.id = 2000 + (int64_t)state.sounds.size();
-                row.name = api::ringtoneDisplayName(
-                    api::NotificationSoundInfo{row.id, 0, 0, base, ""});
+                api::NotificationSoundInfo uploadInfo;
+                uploadInfo.id = row.id;
+                uploadInfo.title = base;
+                row.name = api::ringtoneDisplayName(uploadInfo);
                 row.duration = 0;
                 row.mock = true;
                 state.sounds.push_back(row);
@@ -267,10 +342,21 @@ int drawRingtonesBox(cui_ctx *ui, RingtonesState &state, bool mock) {
     cui_slider_opts so{};
     so.show_value = true;
     so.format = "%.0f%%";
-    if (cui_slider_ex(ui, "Volume", &vol, 0, 100, &so))
+    if (cui_slider_ex(ui, "Volume", &vol, 0, 100, &so)) {
         state.volume = vol;
-    muted(ui, "Preview playback is not wired yet (TODO): the volume "
-              "is saved with the choice; no sound is played here.");
+        // Dragging previews the selected sound at the new volume
+        // (main.cpp downloads via FilesManager if needed, then plays
+        // through the audio engine; mock rows play nothing).
+        if (state.selected >= 2) state.previewRequested = true;
+    }
+    if (cui_button_ex(ui, "Preview", nullptr))
+        state.previewRequested = true;
+    if (cui_button_ex(ui, "Stop preview", nullptr))
+        state.previewStopRequested = true;
+    muted(ui, mock ? "Mock preview: no sound is played for mock rows."
+                   : "Preview plays the selected sound file at the "
+                     "slider volume (downloaded first if needed). "
+                     "Default / No sound have no file to preview.");
     if (!state.status.empty()) {
         gap(ui, 4);
         text(ui, state.status.c_str(), CUI_FONT_BODY, 12,
@@ -503,9 +589,93 @@ UsernameStatus mockUsernameCheck(const std::string &name) {
     return UsernameStatus::Available;
 }
 
+namespace {
+void syncOtherUsernames(UsernameState &state) {
+    state.otherUsernames.clear();
+    for (const UsernameEntry &e : state.entries)
+        if (e.name != state.currentUsername)
+            state.otherUsernames.push_back(e.name);
+}
+}  // namespace
+
+bool usernamesListSelect(UsernameState &state, int index) {
+    if (index < 0 || index >= (int)state.entries.size()) return false;
+    state.selectedEntry = index;
+    const std::string &name = state.entries[(size_t)index].name;
+    std::snprintf(state.field, sizeof state.field, "%s", name.c_str());
+    state.fieldPrev = state.field;
+    state.status = UsernameStatus::Idle;
+    state.statusText.clear();
+    state.lastChecked = name;  // already ours: no availability check
+    return true;
+}
+
+bool usernamesListAdd(UsernameState &state, const std::string &name) {
+    if (api::validateUsernameLocal(name) != api::UsernameLocalCheck::Ok)
+        return false;
+    for (const UsernameEntry &e : state.entries)
+        if (e.name == name) return false;
+    UsernameEntry e;
+    e.name = name;
+    e.active = true;
+    e.localOnly = true;  // no TDLib add-username function exists
+    state.entries.push_back(e);
+    syncOtherUsernames(state);
+    return true;
+}
+
+bool usernamesListRemove(UsernameState &state, int index) {
+    if (index < 0 || index >= (int)state.entries.size()) return false;
+    // The editable username is changed via the editor (setUsername),
+    // never removed from the list.
+    if (state.entries[(size_t)index].editable) return false;
+    state.entries.erase(state.entries.begin() + index);
+    if (state.selectedEntry >= (int)state.entries.size())
+        state.selectedEntry = (int)state.entries.size() - 1;
+    syncOtherUsernames(state);
+    return true;
+}
+
+bool usernamesListMove(UsernameState &state, int index, int delta) {
+    int to = index + delta;
+    if (index < 0 || index >= (int)state.entries.size() || to < 0 ||
+        to >= (int)state.entries.size())
+        return false;
+    std::swap(state.entries[(size_t)index], state.entries[(size_t)to]);
+    state.selectedEntry = to;
+    state.reorderPending = true;  // main: reorderActiveUsernames live
+    syncOtherUsernames(state);
+    return true;
+}
+
+bool usernamesListToggleActive(UsernameState &state, int index) {
+    if (index < 0 || index >= (int)state.entries.size()) return false;
+    UsernameEntry &e = state.entries[(size_t)index];
+    e.active = !e.active;
+    if (!e.localOnly) {
+        state.togglePending = true;  // main: toggleUsernameIsActive
+        state.toggleName = e.name;
+        state.toggleActive = e.active;
+    }
+    return true;
+}
+
+std::vector<std::string> usernamesActiveNames(const UsernameState &state) {
+    std::vector<std::string> out;
+    for (const UsernameEntry &e : state.entries)
+        if (e.active && !e.localOnly) out.push_back(e.name);
+    return out;
+}
+
 void seedMockUsername(UsernameState &state) {
     state.currentUsername = "telim_user";
-    state.otherUsernames = {"telim_dev"};
+    state.entries = {
+        {"telim_user", true, true, false, false},
+        {"telim_dev", true, false, true, false},
+        {"telim_old", false, false, false, false},
+    };
+    state.selectedEntry = 0;
+    syncOtherUsernames(state);
     std::snprintf(state.field, sizeof state.field, "%s",
                   state.currentUsername.c_str());
     state.fieldPrev = state.field;
@@ -652,16 +822,63 @@ int drawUsernameBox(cui_ctx *ui, UsernameState &state, bool mock) {
     if (state.status == UsernameStatus::Purchasable)
         muted(ui, "Fragment purchase opens in the browser — it is a "
                   "web flow, not an in-app purchase.");
-    if (!state.otherUsernames.empty()) {
+    if (!state.entries.empty()) {
         gap(ui, 8);
-        text(ui, "Other usernames", CUI_FONT_BODY, 13,
+        text(ui, "Usernames", CUI_FONT_BODY, 13,
              CUI_COLOR_FOREGROUND, false, CUI_FILL);
-        for (const std::string &u : state.otherUsernames)
-            text(ui, ("@" + u).c_str(), CUI_FONT_BODY, 13,
-                 CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
-        muted(ui, "Tapping a username loads it into the editor "
-                  "(list editing — add/remove/reorder — is a separate "
-                  "UsernamesList widget, not built here).");
+        for (size_t i = 0; i < state.entries.size(); i++) {
+            const UsernameEntry &e = state.entries[i];
+            std::string row = (state.selectedEntry == (int)i ? "> @" : "@") +
+                              e.name + (e.active ? " (active" : " (disabled");
+            if (e.editable) row += ", editable";
+            if (e.collectible) row += ", collectible";
+            if (e.localOnly) row += ", local only";
+            row += ")";
+            cui_button_opts bo{};
+            bo.full_width = true;
+            if (cui_button_ex(ui, row.c_str(), &bo))
+                (void)usernamesListSelect(state, (int)i);
+        }
+        int sel = state.selectedEntry;
+        if (sel >= 0 && sel < (int)state.entries.size()) {
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.gap = 6;
+            row.width = CUI_FILL;
+            cui_row_begin(ui, &row);
+            if (cui_button_ex(ui, "Up", nullptr))
+                (void)usernamesListMove(state, sel, -1);
+            if (cui_button_ex(ui, "Down", nullptr))
+                (void)usernamesListMove(state, sel, 1);
+            if (cui_button_ex(
+                    ui,
+                    state.entries[(size_t)sel].active ? "Deactivate"
+                                                      : "Activate",
+                    nullptr))
+                (void)usernamesListToggleActive(state, sel);
+            if (cui_button_ex(ui, "Remove", nullptr)) {
+                if (!usernamesListRemove(state, sel))
+                    state.error =
+                        "The editable username cannot be removed; "
+                        "change it in the editor instead.";
+            }
+            cui_box_end(ui);
+        }
+        cui_input_opts aio{};
+        aio.label = "Add username (local list)";
+        aio.placeholder = "@username";
+        (void)cui_input_ex(ui, "username-add-field", state.addBuf,
+                           sizeof state.addBuf, &aio);
+        if (cui_button_ex(ui, "Add to list", nullptr)) {
+            if (usernamesListAdd(state, state.addBuf)) {
+                state.addBuf[0] = '\0';
+                state.error.clear();
+            } else {
+                state.error = "Invalid or duplicate username.";
+            }
+        }
+        muted(ui, "Tap loads the editor. Order/active persist live; "
+                  "add/remove are local-only (no TDLib function).");
     }
     if (!state.error.empty()) {
         gap(ui, 4);

@@ -261,6 +261,9 @@ void Session::upsertChat(const Json &chat) {
     c.unreadMentions = (int)fieldInt(chat, "unread_mention_count");
     c.unreadReactions = (int)fieldInt(chat, "unread_reaction_count");
     c.unreadPollVotes = (int)fieldInt(chat, "unread_poll_vote_count");
+    c.canBeReported = fieldBool(chat, "can_be_reported");
+    if (const Json *photo = chat.find("photo"))
+        c.hasPhoto = photo->isObject() && photo->find("big") != nullptr;
     c.lastReadOutbox = fieldInt(chat, "last_read_outbox_message_id");
     c.lastReadInbox = fieldInt(chat, "last_read_inbox_message_id");
     const Json *lm = chat.find("last_message");
@@ -1082,6 +1085,19 @@ bool Session::applyMessageIsPinned(int64_t chatId, int64_t messageId,
         return true;
     }
     return false;
+}
+
+int Session::clearAllPinned(int64_t chatId) {
+    Chat *c = findChat(chatId);
+    if (!c) return 0;
+    int flipped = 0;
+    for (Message &m : c->messages) {
+        if (!m.isPinned) continue;
+        m.isPinned = false;
+        flipped++;
+        bus_.publish(Event{EventType::MessageUpdated, chatId, m.id, 0, ""});
+    }
+    return flipped;
 }
 
 void Session::applyHistoryPage(int64_t chatId, const Json &messages) {

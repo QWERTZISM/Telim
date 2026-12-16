@@ -650,6 +650,15 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             state.calendar.error.empty())
             completion::requestCalendar(api, state.calendar, chatId, 0);
         int64_t target = completion::drawCalendarDialog(ui, state.calendar);
+        // Auto-page (boxes tail-A): navigating to a month older than
+        // the loaded range chains getChatMessageCalendar pages (one
+        // in flight; each landed page re-evaluates next frame) until
+        // the month is covered or the calendar is exhausted.
+        if (state.connected &&
+            completion::calendarMonthNeedsPaging(state.calendar))
+            completion::requestCalendar(
+                api, state.calendar, chatId,
+                state.calendar.oldestLoadedMessageId);
         if (state.calendar.loadMoreRequested) {
             state.calendar.loadMoreRequested = false;
             if (state.connected)

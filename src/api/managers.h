@@ -403,12 +403,15 @@ private:
     telim::TdClient &td_;
 };
 
-// tdesktop boxes/ star-gift cluster (storefront + transfer) — Boxes C.
-// VERIFIED against td_api.tl 1.8.71: getAvailableGifts :17188,
-// canSendGift :17194, sendGift :17201, transferGift :17288 (owned-gift
-// transfer, NOT the send path), getGiftCollections :17463.
-// Auctions / crafting / on-chain flows are intentionally NOT here:
-// the TON signing engine is custom P3 work (see src/wallet/).
+// tdesktop boxes/ star-gift cluster — Boxes C + tail B.
+// VERIFIED against td_api.tl 1.8.71: getAvailableGifts, canSendGift,
+// sendGift, transferGift (owned-gift transfer, NOT the send path),
+// getGiftCollections :17463, getReceivedGifts :17391,
+// getGiftAuctionState :17204, placeGiftAuctionBid :17222,
+// increaseGiftAuctionBid :17227, getGiftsForCrafting :17401,
+// craftGift :17281. On-chain purchase/listing transaction builders
+// exist too, but TON signing/sending is NOT done in this worker —
+// on-chain states are parsed/displayed only (see boxes_c.h).
 class GiftsManager {
 public:
     explicit GiftsManager(telim::TdClient &td) : td_(td) {}
@@ -425,6 +428,21 @@ public:
     int64_t transferGift(const std::string &receivedGiftId, int64_t newOwnerId,
                          int64_t starCount);
     int64_t getGiftCollections(const Json &ownerId);
+    // Saved/received gifts, paged by the opaque next_offset string
+    // (getReceivedGifts :17391). excludeUnsaved=true = saved only.
+    int64_t getReceivedGifts(const Json &ownerId, int32_t collectionId,
+                             bool excludeUnsaved, const std::string &offset,
+                             int32_t limit);
+    int64_t getGiftAuctionState(const std::string &auctionId);
+    // Stars spend: callers must gate behind an explicit confirm and
+    // never call this in mock mode.
+    int64_t placeGiftAuctionBid(int64_t giftId, int64_t starCount,
+                                int64_t userId, const std::string &text,
+                                bool isPrivate);
+    int64_t increaseGiftAuctionBid(int64_t giftId, int64_t starCount);
+    int64_t getGiftsForCrafting(int64_t regularGiftId,
+                                const std::string &offset, int32_t limit);
+    int64_t craftGift(const std::vector<std::string> &receivedGiftIds);
 
 private:
     telim::TdClient &td_;
@@ -509,6 +527,11 @@ public:
     // error the caller surfaces.
     int64_t setProfilePhoto(const std::string &localPath,
                             bool isPublic = false);
+    // suggestUserProfilePhoto :16358 — suggest a photo for ANOTHER
+    // user's profile. There is no suggestChatPhoto in 1.8.71, so this
+    // is never offered for a group/channel chat photo.
+    int64_t suggestUserProfilePhoto(int64_t userId,
+                                    const std::string &localPath);
     // memberId is a MessageSender object; status is a
     // ChatMemberStatus object.
     int64_t setChatMemberStatus(int64_t chatId, const Json &memberId,
@@ -529,10 +552,15 @@ private:
 
 // tdesktop settings/ — sessions, cloud password, passkeys, privacy,
 // notifications, TTL, archive settings, business, premium state.
-// TODO(P3) — no TDLib function in 1.8.71, so NOT implemented here:
-// top peers (no toggleTopPeers/getTopPeers), news interests (no
-// news* function), renameLoginPasskey (absent; use remove + re-add),
-// contact-signup silent (no function/option found). Ringtones were
+// Tail-B audit (grep td_api.tl 1.8.71): topPeers/toggleTopPeers do
+// NOT exist, but getTopChats :13100 / removeTopChat :13105 DO (the
+// frequent-chats list; there is no enable/disable toggle for it).
+// renameLoginPasskey is absent (remove + re-add only);
+// getBusinessAccount is absent (business_info arrives inside
+// userFullInfo :3231; getBusinessChatLinks/setBusiness* exist);
+// suggestChatPhoto is absent (suggestUserProfilePhoto :16358 only);
+// contact-signup-silent has no function/option. News interests: no
+// news* function. Ringtones were
 // listed here until the Boxes B tranche verified them: they DO exist
 // (getSavedNotificationSounds etc., td_api.tl:15393-15404) — see
 // RingtonesManager below. The settings screens show the remaining
@@ -616,6 +644,10 @@ public:
     int64_t setBusinessAwayMessageSettings(const Json &settings);
     int64_t setBusinessStartPage(const Json &startPage);
     int64_t getBusinessFeatures(const Json &source);
+    // Frequent ("top") chats: category is a TopChatCategory @type
+    // string, e.g. "topChatCategoryUsers" (:11151-11178).
+    int64_t getTopChats(const std::string &categoryType, int32_t limit);
+    int64_t removeTopChat(const std::string &categoryType, int64_t chatId);
 
 private:
     telim::TdClient &td_;
@@ -676,6 +708,11 @@ struct NotificationSoundInfo {
     int32_t date = 0;      // unix time the sound was added
     std::string title;     // file name, if any
     std::string data;      // opaque sound data (unused by Telim)
+    // sound:file (:10004) — preview playback downloads this file via
+    // downloadFile and plays local.path once complete.
+    int32_t fileId = 0;
+    std::string localPath;  // file.local.path, "" until downloaded
+    bool downloadComplete = false;  // file.local.is_downloading_completed
 };
 // Pure: parse one notificationSound object ({} when not one).
 NotificationSoundInfo parseNotificationSound(const Json &sound);
@@ -750,6 +787,22 @@ public:
     // Bot usernames (td_api.tl:16869).
     int64_t checkBotUsername(const std::string &username,
                              bool isSecondary);
+    // Multiple usernames (usernames object :3131): the editable one
+    // changes via setUsername above; the rest can be activated /
+    // deactivated and the active list reordered. There is no
+    // add/remove-username function for a user (collectible usernames
+    // come from Fragment), so add/remove in the list widget is
+    // local-only state, never claimed as a server change.
+    int64_t toggleUsernameIsActive(const std::string &username,
+                                   bool isActive);  // :16657
+    int64_t reorderActiveUsernames(
+        const std::vector<std::string> &usernames);  // :16660
+    int64_t toggleSupergroupUsernameIsActive(int64_t supergroupId,
+                                             const std::string &username,
+                                             bool isActive);  // :17022
+    int64_t reorderSupergroupActiveUsernames(
+        int64_t supergroupId,
+        const std::vector<std::string> &usernames);  // :17031
 
 private:
     telim::TdClient &td_;

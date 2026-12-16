@@ -30,6 +30,7 @@
 #include "tdlib_client.h"
 #include "ui/dialogs.h"
 #include "ui/history.h"
+#include "ui/info.h"
 #include "ui/info_stats.h"
 #include "ui/settings.h"
 
@@ -407,6 +408,91 @@ void testEditDraft() {
     CHECK(std::string(state.draftBuf) == "hello draft");
 }
 
+
+// --- tail B: business info + gifts pane + settings audit ---------------------
+
+void testTailBBusinessAndGifts() {
+    // business_info arrives inside userFullInfo (no getBusinessAccount).
+    Json full = obj("userFullInfo");
+    Json biz = obj("businessInfo");
+    Json loc = obj("businessLocation");
+    loc.set("address", Json::makeStr("1 Example Street"));
+    biz.set("location", loc);
+    full.set("business_info", biz);
+    telim::data::PeerFull peer =
+        telim::profile::peerFullFromUserFullInfo(42, full);
+    CHECK(peer.hasBusinessInfo);
+    CHECK(peer.businessLocation == "1 Example Street");
+    Json noBiz = obj("userFullInfo");
+    CHECK(!telim::profile::peerFullFromUserFullInfo(42, noBiz)
+               .hasBusinessInfo);
+
+    // Gifts pane: mock seed + live response routing with paging.
+    telim::info::InfoState st;
+    telim::info::seedMockInfoGifts(st);
+    CHECK(st.gifts.size() == 3);
+    CHECK(st.giftCollections.size() == 2);
+    CHECK(st.gifts[1].usesOnChainResale);
+    telim::info::InfoState live;
+    live.giftsPendingExtra = 91;
+    Json page = obj("receivedGifts");
+    page.set("@extra", Json::makeInt(91));
+    page.set("total_count", Json::makeInt(5));
+    page.set("next_offset", Json::makeStr("page-2"));
+    Json rg = obj("receivedGift");
+    rg.set("received_gift_id", Json::makeStr("recv-9"));
+    rg.set("is_saved", Json::makeBool(true));
+    Json sent = obj("sentGiftRegular");
+    Json gift = obj("gift");
+    gift.set("id", Json::makeInt(104));
+    sent.set("gift", gift);
+    rg.set("gift", sent);
+    Json arr = Json::makeArr();
+    arr.push(rg);
+    page.set("gifts", arr);
+    CHECK(telim::info::applyInfoGiftsResponse(live, page));
+    CHECK(live.gifts.size() == 1 && live.giftsTotal == 5);
+    CHECK(live.giftsNextOffset == "page-2");
+    // Second page appends.
+    live.giftsPendingExtra = 92;
+    Json page2 = page;
+    page2.set("@extra", Json::makeInt(92));
+    page2.set("next_offset", Json::makeStr(""));
+    CHECK(telim::info::applyInfoGiftsResponse(live, page2));
+    CHECK(live.gifts.size() == 2);
+    CHECK(live.giftsNextOffset.empty());
+    // Collections routing + error honesty.
+    live.giftCollectionsPendingExtra = 93;
+    Json cols = obj("giftCollections");
+    cols.set("@extra", Json::makeInt(93));
+    Json carr = Json::makeArr();
+    Json col = obj("giftCollection");
+    col.set("id", Json::makeInt(1));
+    col.set("name", Json::makeStr("Favourites"));
+    col.set("gift_count", Json::makeInt(2));
+    carr.push(col);
+    cols.set("collections", carr);
+    CHECK(telim::info::applyInfoGiftsResponse(live, cols));
+    CHECK(live.giftCollections.size() == 1);
+    live.giftsPendingExtra = 94;
+    Json err = obj("error");
+    err.set("@extra", Json::makeInt(94));
+    err.set("message", Json::makeStr("CHAT_NOT_FOUND"));
+    CHECK(telim::info::applyInfoGiftsResponse(live, err));
+    CHECK(live.giftsNotice.find("CHAT_NOT_FOUND") != std::string::npos);
+    // Wrong @extra is not consumed.
+    CHECK(!telim::info::applyInfoGiftsResponse(live, cols));
+
+    // Settings index still carries the audited rows.
+    bool sawTopPeers = false, sawPasskeys = false, sawBusiness = false;
+    for (const auto &e : telim::settingsui::buildSettingsIndex()) {
+        if (e.id == "privacy/top-peers") sawTopPeers = true;
+        if (e.id == "privacy/passkeys") sawPasskeys = true;
+        if (e.id == "main/business") sawBusiness = true;
+    }
+    CHECK(sawTopPeers && sawPasskeys && sawBusiness);
+}
+
 }  // namespace
 
 int main() {
@@ -418,6 +504,7 @@ int main() {
     testXlsx();
     testArchiveBand();
     testEditDraft();
+    testTailBBusinessAndGifts();
     if (failures == 0) {
         std::printf("test_profiles_settings: all checks passed\n");
         return 0;

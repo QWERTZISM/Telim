@@ -331,6 +331,18 @@ struct UnpinMessageState {
 // Draw the box. Returns 1 on confirm, -1 on cancel, 0 while open.
 int drawUnpinMessageBox(cui_ctx *ui, UnpinMessageState &state);
 
+// ------------------------------------------------------- unpin-all box
+// Unpin-all confirm (boxes tail-A): unpinAllChatMessages removes every
+// pinned message in the chat at once, so it confirms first. `mock`
+// labels the box honestly offline (local clear only, no TDLib call).
+struct UnpinAllState {
+    bool open = false;
+    int64_t chatId = 0;
+    bool mock = false;
+};
+// Draw the box. Returns 1 on confirm, -1 on cancel, 0 while open.
+int drawUnpinAllBox(cui_ctx *ui, UnpinAllState &state);
+
 // ---------------------------------------------------------------- report box
 // Multi-step report flow (boxes-part-r-z.md §2, report_messages_box.cpp):
 // the server drives the steps — each reportChat call returns a
@@ -428,6 +440,49 @@ struct ReportBoxAction {
 // chosen) returns to the options list.
 ReportBoxAction drawReportBox(cui_ctx *ui, ReportBoxState &state);
 
+// ---------------------------------------------------- report-photo box
+// Report a chat/profile photo (boxes tail-A; tdesktop
+// ReportProfilePhotoBox, boxes-part-r-z.md §2). Unlike reportChat
+// this is NOT server-stepped: reportChatPhoto (td_api.tl:17713)
+// takes a fixed ReportReason (:10334-:10361) + text 0-1024 chars and
+// returns Ok. Only full chatPhoto photos can be reported, so fileId
+// comes from PeerFull::photoFileId; 0 means full info has not landed
+// yet (WaitingPhoto — the caller requests it and fills fileId in).
+struct ReportPhotoReason {
+    const char *tdType;  // ReportReason @type, sent verbatim
+    const char *label;
+};
+// Pure: the 10 ReportReason variants in td_api.tl order.
+const std::vector<ReportPhotoReason> &reportPhotoReasons();
+enum class ReportPhotoStep { WaitingPhoto, Reason, Text, Sending, Done,
+                             Failed };
+struct ReportPhotoState {
+    bool open = false;
+    int64_t chatId = 0;
+    int32_t fileId = 0;  // full chatPhoto file id; 0 = not known yet
+    ReportPhotoStep step = ReportPhotoStep::Reason;
+    int reasonIndex = -1;  // into reportPhotoReasons()
+    char details[1025] = "";
+    bool detailsError = false;  // custom reason submitted without text
+    std::string error;
+    int64_t pendingExtra = 0;
+    bool mock = false;  // labelled offline flow, never calls TDLib
+};
+// Pure: may the current selection be submitted? (reason chosen, file
+// known, custom reason carries text — a custom report with no text
+// says nothing, so it is blocked locally with a field error.)
+bool reportPhotoCanSubmit(const ReportPhotoState &state);
+// Issue reportChatPhoto for the chosen reason/text. Returns @extra
+// (0 when nothing was sent: no file/reason or already in flight).
+int64_t requestReportPhoto(ApiWrap &api, ReportPhotoState &state);
+// Route the Ok/error frame matching pendingExtra: Done on `ok`,
+// Failed with the server message on `error`, Failed (never fake
+// success) on anything else. Returns true when consumed.
+bool applyReportPhotoResponse(ReportPhotoState &state, const Json &frame);
+struct ReportPhotoAction { bool submit = false; bool close = false; };
+// Reason picker -> details text -> (Sending) -> Done/Failed.
+ReportPhotoAction drawReportPhotoBox(cui_ctx *ui, ReportPhotoState &state);
+
 // ------------------------------------------------------------- calendar jump
 // Jump to a date in history (history-part-view.md §5: the search bar's
 // jump-to-date). TDLib call is getChatMessageCalendar (td_api.tl
@@ -457,6 +512,8 @@ struct CalendarState {
     int64_t pendingExtra = 0;  // @extra of the in-flight calendar call
     bool loaded = false;       // at least one page arrived
     int64_t oldestLoadedMessageId = 0;  // from_message_id for paging
+    int64_t oldestLoadedDayKey = 0;  // YYYYMMDD of oldest loaded day
+                                     // (0 = none); paging coverage bound
     bool morePages = false;    // the last page may not be the oldest
     std::string error;
     int64_t jumpMessageId = 0;  // set once when a day is picked (the
@@ -492,6 +549,25 @@ struct CalendarCell {
 // from `days`. Empty when the month is invalid.
 std::vector<CalendarCell> calendarMonthGrid(
     int year, int month, const std::map<int64_t, CalendarDay> &days);
+// Pure: shift (year, month) by delta months (either sign), clamped
+// to [2013-08, current local month] — Telegram launched 2013-08 and
+// no messages exist in future months, so paging/navigation stop
+// there instead of wandering into empty time.
+void calendarShiftMonth(int &year, int &month, int delta);
+// Pure: may the displayed month move one month newer (not past the
+// current local month)? / older (not before 2013-08)?
+bool calendarCanGoNext(int year, int month);
+bool calendarCanGoPrev(int year, int month);
+// Pure: does the displayed month need an older calendar page before
+// it can be judged? True when loaded, more pages may exist, nothing
+// is in flight, no error is showing, and the whole displayed month
+// is older than the oldest loaded day (or no day loaded yet). The
+// caller issues requestCalendar(oldestLoadedMessageId); each landed
+// page re-evaluates, so navigation auto-pages (chains) until the
+// month is covered or the calendar is exhausted (morePages false).
+bool calendarMonthNeedsPaging(const CalendarState &state);
+// Pure: any loaded day falls inside the displayed month?
+bool calendarMonthHasDays(const CalendarState &state);
 // Issue a getChatMessageCalendar request (filter
 // searchMessagesFilterEmpty — all messages) and record the @extra.
 // fromMessageId == 0 starts from the last message; otherwise pages

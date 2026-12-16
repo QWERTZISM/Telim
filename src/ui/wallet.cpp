@@ -35,6 +35,7 @@
 #include "ui/wallet.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -213,6 +214,10 @@ bool s_openRequested = false;
 void ensureSeeded(WalletUiState &state, bool mock) {
     if (!state.hasData && mock) seedMockWallet(state);
 }
+
+// Steady-clock milliseconds for the tx-poll schedule (defined with
+// the polling code below; tests inject their own clock instead).
+int64_t walletNowMs();
 
 // Zeroes a whole fixed buffer (not just the first byte): password
 // and phrase buffers must not leave their contents behind.
@@ -761,6 +766,10 @@ void openWalletPanel(WalletUiState &state, bool mock) {
     if (!mock) {
         (void)requestWalletHistory(state);
         (void)requestWalletNfts(state);
+        // Pending journal entries with a msg_hash: check them now,
+        // then on the bounded backoff while the panel stays open
+        // (drawWalletDialogs ticks the schedule).
+        (void)pollPendingTransactions(state, walletNowMs());
     }
 }
 
@@ -1003,6 +1012,13 @@ void openWalletDebug(WalletUiState &state, const char *value) {
         state.screen = WalletScreen::Panel;
     } else if (v == "collectible") {
         state.selectedCollectible = 0;
+        state.screen = WalletScreen::CollectiblePreview;
+    } else if (v == "collectible-no-image") {
+        // Second mock collectible carries no image file (honest
+        // no-image state); the first renders the generated mock
+        // placeholder.
+        state.selectedCollectible =
+            state.data.collectibles.size() > 1 ? 1 : 0;
         state.screen = WalletScreen::CollectiblePreview;
     } else if (v == "staking") {
         state.screen = WalletScreen::StakingIntro;
@@ -1857,6 +1873,363 @@ bool requestWalletNfts(WalletUiState &state, bool loadMore) {
     return true;
 }
 
+
+// ---------------------------------------------------------------- NFT images
+// Collectible image/thumbnail downloads (wallet tail worker C). Rows
+// fetch the thumbnail, the preview the full image; both go through
+// the downloadWalletFile hook (FilesManager::downloadFile) and land
+// via updateFile routing (applyWalletFileUpdate). Rendering uses the
+// textureForPath hook — main.cpp's cached thumbnailTexture, the same
+// texture path history thumbnails use.
+namespace {
+
+struct ImageChoice {
+    int32_t fileId = 0;
+    std::string localPath;
+};
+
+// detail: image first, thumbnail fallback; rows: the reverse.
+ImageChoice chooseCollectibleImage(const wallet::Collectible &c,
+                                   bool detail) {
+    ImageChoice image{c.imageFileId, c.imageLocalPath};
+    ImageChoice thumb{c.thumbnailFileId, c.thumbnailLocalPath};
+    const ImageChoice &primary = detail ? image : thumb;
+    const ImageChoice &fallback = detail ? thumb : image;
+    return primary.fileId != 0 ? primary : fallback;
+}
+
+int64_t walletNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+NftImageDownload *findNftImage(WalletUiState &state, int32_t fileId) {
+    for (auto &d : state.nftImages)
+        if (d.fileId == fileId) return &d;
+    return nullptr;
+}
+
+}  // namespace
+
+const NftImageDownload *nftImageDownload(const WalletUiState &state,
+                                         int32_t fileId) {
+    for (const auto &d : state.nftImages)
+        if (d.fileId == fileId) return &d;
+    return nullptr;
+}
+
+NftImagePhase ensureCollectibleImage(WalletUiState &state,
+                                     const wallet::Collectible &c,
+                                     bool detail, bool mock) {
+    ImageChoice choice = chooseCollectibleImage(c, detail);
+    if (choice.fileId == 0) return NftImagePhase::NoImage;
+    NftImageDownload *entry = findNftImage(state, choice.fileId);
+    if (!entry) {
+        state.nftImages.push_back(NftImageDownload{});
+        entry = &state.nftImages.back();
+        entry->fileId = choice.fileId;
+    }
+    if (entry->phase == NftImagePhase::Ready ||
+        entry->phase == NftImagePhase::Downloading ||
+        entry->phase == NftImagePhase::Failed)
+        return entry->phase;
+    // Already on disk (mapped from tonNfts with a completed local
+    // file): renderable without a request, live or mock.
+    if (!choice.localPath.empty()) {
+        entry->phase = NftImagePhase::Ready;
+        entry->localPath = choice.localPath;
+        entry->error.clear();
+        return entry->phase;
+    }
+    if (mock) return entry->phase;  // placeholder, never a download
+    if (!state.downloadWalletFile) {
+        entry->error =
+            "No live transport is wired — the image cannot be "
+            "downloaded.";
+        return entry->phase;  // NotRequested, honestly unavailable
+    }
+    entry->attempts++;
+    int64_t extra =
+        state.downloadWalletFile(choice.fileId, detail ? 16 : 8);
+    if (extra == 0) {
+        entry->phase = NftImagePhase::Failed;
+        entry->error = "The image download could not be started.";
+        return entry->phase;
+    }
+    entry->extra = extra;
+    entry->phase = NftImagePhase::Downloading;
+    entry->error.clear();
+    return entry->phase;
+}
+
+bool retryCollectibleImage(WalletUiState &state,
+                           const wallet::Collectible &c, bool detail) {
+    ImageChoice choice = chooseCollectibleImage(c, detail);
+    if (choice.fileId == 0) return false;
+    NftImageDownload *entry = findNftImage(state, choice.fileId);
+    if (!entry || entry->phase != NftImagePhase::Failed ||
+        entry->attempts >= kNftImageMaxAttempts)
+        return false;
+    entry->phase = NftImagePhase::NotRequested;
+    entry->error.clear();
+    return ensureCollectibleImage(state, c, detail, false) ==
+           NftImagePhase::Downloading;
+}
+
+std::string collectibleImagePath(const WalletUiState &state,
+                                 const wallet::Collectible &c,
+                                 bool detail) {
+    ImageChoice choice = chooseCollectibleImage(c, detail);
+    if (choice.fileId == 0) return "";
+    if (const NftImageDownload *entry =
+            nftImageDownload(state, choice.fileId)) {
+        if (entry->phase == NftImagePhase::Ready)
+            return entry->localPath;
+        if (entry->phase == NftImagePhase::Downloading ||
+            entry->phase == NftImagePhase::Failed)
+            return "";  // partial/failed file is never rendered
+    }
+    return choice.localPath;
+}
+
+bool applyWalletFileUpdate(WalletUiState &state, const Json &frame) {
+    const Json *file = nullptr;
+    if (frame.tdType() == "updateFile") {
+        file = frame.find("file");
+    } else if (frame.tdType() == "file") {
+        file = &frame;  // downloadFile response (td_api.tl:15754)
+    }
+    if (!file || !file->isObject()) return false;
+    const Json *idField = file->find("id");
+    int32_t fileId =
+        idField ? static_cast<int32_t>(idField->asInt()) : 0;
+    if (fileId == 0) return false;
+    bool knownCollectible = false;
+    for (const auto &c : state.data.collectibles)
+        if (c.imageFileId == fileId || c.thumbnailFileId == fileId)
+            knownCollectible = true;
+    NftImageDownload *entry = findNftImage(state, fileId);
+    if (!entry && !knownCollectible) return false;  // not ours
+    if (!entry) {
+        state.nftImages.push_back(NftImageDownload{});
+        entry = &state.nftImages.back();
+        entry->fileId = fileId;
+    }
+    // file.local levels (td_api.tl:325/346): download state lives in
+    // local, never on the file object itself.
+    const Json *local = file->find("local");
+    std::string path;
+    bool active = false;
+    bool completed = false;
+    bool canDownload = true;
+    if (local && local->isObject()) {
+        if (const Json *v = local->find("path")) path = v->asString();
+        if (const Json *v = local->find("is_downloading_active"))
+            active = v->asBool(false);
+        if (const Json *v = local->find("is_downloading_completed"))
+            completed = v->asBool(false);
+        if (const Json *v = local->find("can_be_downloaded"))
+            canDownload = v->asBool(true);
+        if (const Json *v = local->find("downloaded_size"))
+            entry->downloadedSize = v->asInt();
+    }
+    if (const Json *v = file->find("size")) entry->totalSize = v->asInt();
+    if (entry->totalSize == 0) {
+        if (const Json *v = file->find("expected_size"))
+            entry->totalSize = v->asInt();
+    }
+    if (completed && !path.empty()) {
+        entry->phase = NftImagePhase::Ready;
+        entry->localPath = path;
+        entry->extra = 0;
+        entry->error.clear();
+        for (auto &c : state.data.collectibles) {
+            if (c.imageFileId == fileId) c.imageLocalPath = path;
+            if (c.thumbnailFileId == fileId)
+                c.thumbnailLocalPath = path;
+        }
+    } else if (active) {
+        entry->phase = NftImagePhase::Downloading;
+    } else if (!completed && !canDownload &&
+               entry->phase == NftImagePhase::Downloading) {
+        entry->phase = NftImagePhase::Failed;
+        entry->extra = 0;
+        entry->error = "The image file cannot be downloaded.";
+    }
+    // Otherwise (queued/paused): keep the current phase — still not
+    // ready, never rendered from a partial path.
+    return true;
+}
+
+// ---------------------------------------------------------------- tx polling
+// getTonWalletTransactionByMsgHash polling for pending journal
+// entries (wallet tail worker C). The scheme (td_api.tl:17757)
+// returns an error until the transaction is finalized, so an error
+// answer keeps the entry honestly pending on a bounded backoff; a
+// tonWalletTransaction answer reconciles it and stops polling.
+namespace {
+
+TxPoll *findTxPoll(WalletUiState &state,
+                   const std::string &operationId) {
+    for (auto &poll : state.txPolls)
+        if (poll.operationId == operationId) return &poll;
+    return nullptr;
+}
+
+// One unfinalized poll: count it, back off, or exhaust the bound.
+void scheduleNextTxPoll(WalletUiState &state, TxPoll &poll,
+                        const std::string &error) {
+    poll.extra = 0;
+    poll.attempts++;
+    poll.lastError = error;
+    if (poll.attempts >= kTxPollMaxAttempts) {
+        poll.exhausted = true;
+    } else {
+        poll.nextPollMs =
+            state.txPollNowMs + txPollDelayMs(poll.attempts);
+    }
+}
+
+}  // namespace
+
+int64_t txPollDelayMs(int attempts) {
+    if (attempts <= 1) return kTxPollBaseDelayMs;
+    int shift = std::min(attempts - 1, 4);
+    return std::min(kTxPollMaxDelayMs, kTxPollBaseDelayMs << shift);
+}
+
+const TxPoll *txPollFor(const WalletUiState &state,
+                        const std::string &operationId) {
+    for (const auto &poll : state.txPolls)
+        if (poll.operationId == operationId) return &poll;
+    return nullptr;
+}
+
+int pollPendingTransactions(WalletUiState &state, int64_t nowMs) {
+    state.txPollNowMs = nowMs;
+    if (!state.panelOpen || !state.requestTxByMsgHash) return 0;
+    // Prune polls whose entry resolved or left the journal: resolved
+    // entries are never polled again.
+    state.txPolls.erase(
+        std::remove_if(state.txPolls.begin(), state.txPolls.end(),
+                       [&](const TxPoll &poll) {
+                           for (const auto &p : state.pendingSends)
+                               if (p.operationId == poll.operationId &&
+                                   !p.resolved &&
+                                   !p.msgHashBase64.empty())
+                                   return false;
+                           return true;
+                       }),
+        state.txPolls.end());
+    size_t inFlight = 0;
+    for (const auto &poll : state.txPolls)
+        if (poll.extra != 0) inFlight++;
+    int issued = 0;
+    for (const auto &p : state.pendingSends) {
+        if (p.resolved || p.msgHashBase64.empty()) continue;
+        TxPoll *poll = findTxPoll(state, p.operationId);
+        if (!poll) {
+            state.txPolls.push_back(TxPoll{});
+            poll = &state.txPolls.back();
+            poll->operationId = p.operationId;
+            poll->msgHashBase64 = p.msgHashBase64;
+            poll->nextPollMs = 0;  // due on panel open
+        }
+        if (poll->extra != 0 || poll->exhausted ||
+            nowMs < poll->nextPollMs)
+            continue;
+        if (inFlight >= kTxPollMaxInFlight) break;
+        int64_t extra = state.requestTxByMsgHash(p.msgHashBase64);
+        if (extra == 0) {
+            scheduleNextTxPoll(
+                state, *poll,
+                "The status check could not be started.");
+            continue;
+        }
+        poll->extra = extra;
+        inFlight++;
+        issued++;
+    }
+    return issued;
+}
+
+bool retryTxPoll(WalletUiState &state,
+                 const std::string &operationId) {
+    TxPoll *poll = findTxPoll(state, operationId);
+    if (!poll || poll->extra != 0) return false;
+    poll->attempts = 0;
+    poll->exhausted = false;
+    poll->nextPollMs = 0;
+    poll->lastError.clear();
+    return true;
+}
+
+namespace {
+
+// Reconciles one journal entry against a finalized
+// tonWalletTransaction from a msg_hash poll: resolved + tx id,
+// history row replaced by the mapped transaction, journal persisted,
+// poll dropped. Success and on-chain failure both finalize; the
+// caller handles the unknown-state case before reaching here.
+void reconcilePolledTransaction(WalletUiState &state,
+                                const std::string &operationId,
+                                const wallet::TxItem &row) {
+    bool failed = row.status == "Failed";
+    for (auto &entry : state.pendingSends) {
+        if (entry.operationId != operationId) continue;
+        entry.txId = row.id;
+        entry.resolved = true;
+        bool replaced = false;
+        for (auto &item : state.data.history) {
+            if (item.id == operationId ||
+                (!row.id.empty() && item.id == row.id)) {
+                item = row;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced && !row.id.empty())
+            state.data.history.insert(state.data.history.begin(), row);
+        if (!entry.collectible &&
+            state.sendOutcome == SendOutcome::Pending &&
+            state.sendMsgHash == entry.msgHashBase64) {
+            state.sendOutcome =
+                failed ? SendOutcome::NotSent : SendOutcome::Submitted;
+            state.sendTxId = row.id;
+            state.sendMessage =
+                failed ? "Transfer failed on-chain."
+                       : (row.id.empty()
+                              ? "Transfer confirmed."
+                              : "Transfer confirmed — tx " + row.id +
+                                    ".");
+        }
+        if (entry.collectible) {
+            if (state.giftMoveState == GiftMoveState::Pending)
+                state.giftMoveState = GiftMoveState::None;
+            if (state.collectibleTransferState ==
+                GiftMoveState::Pending)
+                state.collectibleTransferState = GiftMoveState::None;
+        }
+        state.toast = failed
+                          ? "A pending transfer failed on-chain."
+                          : "A pending transfer confirmed" +
+                                (row.id.empty()
+                                     ? std::string(".")
+                                     : " — tx " + row.id + ".");
+        break;
+    }
+    (void)persistWalletJournal(state);
+    state.txPolls.erase(
+        std::remove_if(state.txPolls.begin(), state.txPolls.end(),
+                       [&](const TxPoll &poll) {
+                           return poll.operationId == operationId;
+                       }),
+        state.txPolls.end());
+}
+
+}  // namespace
+
 namespace {
 
 // Applies one mapped history page. First page replaces the list but
@@ -1913,6 +2286,10 @@ void applyNftsPage(WalletUiState &state,
     state.nftsLoaded = true;
     state.nftsError.clear();
     state.hasData = true;
+    // Row thumbnails: one downloadFile per new file id (guarded in
+    // ensureCollectibleImage; already-downloaded files skip it).
+    for (const auto &c : state.data.collectibles)
+        (void)ensureCollectibleImage(state, c, false, false);
 }
 
 }  // namespace
@@ -2009,6 +2386,13 @@ void reconcileSendResult(WalletUiState &state, const Json &result,
 
 bool applyTonWalletUpdate(WalletUiState &state, const Json &frame) {
     std::string type = frame.tdType();
+    if (type == "updateFile") {
+        // NFT image download progress/completion. Observed only:
+        // return false so the frame still reaches the Session's
+        // file-progress mirror in handleUpdates.
+        (void)applyWalletFileUpdate(state, frame);
+        return false;
+    }
     if (type == "updateTonWalletState") {
         const Json *s = frame.find("state");
         if (!s) return false;
@@ -2150,6 +2534,34 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
             state.screen = WalletScreen::CreateWallet;
         return true;
     }
+    if (type == "tonWalletTransaction") {
+        // getTonWalletTransactionByMsgHash answer (td_api.tl:17757):
+        // the transaction is finalized. Matched by @extra to its
+        // journal entry's poll; anything else is not ours.
+        for (auto &poll : state.txPolls) {
+            if (poll.extra == 0 || extraId != poll.extra) continue;
+            std::string operationId = poll.operationId;
+            wallet::TxItem row;
+            (void)wallet::parseTonWalletTransaction(frame, row);
+            if (row.status == "Success" || row.status == "Failed") {
+                reconcilePolledTransaction(state, operationId, row);
+            } else {
+                // Finalized shape but an unrecognized state: never
+                // guess success — stay pending on the backoff.
+                scheduleNextTxPoll(
+                    state, poll,
+                    "The wallet service reported an unrecognized "
+                    "transaction state — still shown as pending.");
+            }
+            return true;
+        }
+        return false;
+    }
+    if (type == "file") {
+        // downloadFile response for an NFT image/thumbnail; progress
+        // and completion also arrive as updateFile frames.
+        return applyWalletFileUpdate(state, frame);
+    }
     if (type == "tonWalletTransferResult") {
         if (state.sendExtra != 0 && extraId == state.sendExtra) {
             reconcileSendResult(state, frame, false, "");
@@ -2278,6 +2690,27 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
     if (type == "error") {
         const Json *message = frame.find("message");
         std::string text = message ? message->asString() : "";
+        for (auto &poll : state.txPolls) {
+            if (poll.extra == 0 || extraId != poll.extra) continue;
+            // Not finalized yet (the scheme's documented error) or
+            // any other failure: the outcome is still unknown, so
+            // the entry stays pending — never marked failed — and
+            // the next check backs off within the bound.
+            scheduleNextTxPoll(
+                state, poll,
+                text.empty() ? "Not finalized yet." : text);
+            return true;
+        }
+        for (auto &download : state.nftImages) {
+            if (download.extra == 0 || extraId != download.extra)
+                continue;
+            download.extra = 0;
+            download.phase = NftImagePhase::Failed;
+            download.error = text.empty()
+                                 ? "The image download failed."
+                                 : text;
+            return true;
+        }
         if (state.historyExtra != 0 && extraId == state.historyExtra) {
             state.historyExtra = 0;
             state.historyLoading = false;
@@ -2376,6 +2809,128 @@ bool applyTonWalletResponse(WalletUiState &state, const Json &frame) {
 }
 
 namespace {
+
+// Generated mock collectible image (gradient + disc), created once
+// and cached in the state. Mock mode only — labelled wherever shown,
+// never presented as a real NFT image, and no download is faked.
+cui_texture mockNftTextureFor(cui_ctx *ui, WalletUiState &state) {
+    if (state.mockNftTexture) return state.mockNftTexture;
+    constexpr int kSize = 128;
+    std::vector<unsigned char> rgba(kSize * kSize * 4);
+    for (int y = 0; y < kSize; y++) {
+        for (int x = 0; x < kSize; x++) {
+            size_t at = (static_cast<size_t>(y) * kSize + x) * 4;
+            int dx = x - kSize / 2;
+            int dy = y - kSize / 2;
+            bool disc = dx * dx + dy * dy < 34 * 34;
+            rgba[at] = disc ? 245
+                            : static_cast<unsigned char>(90 + x);
+            rgba[at + 1] = disc ? 240
+                                : static_cast<unsigned char>(60 + y);
+            rgba[at + 2] = disc ? 250 : 200;
+            rgba[at + 3] = 255;
+        }
+    }
+    state.mockNftTexture =
+        cui_image_create(ui, kSize, kSize, rgba.data());
+    return state.mockNftTexture;
+}
+
+// Draws one collectible image at `size` px square (detail keeps the
+// mapped aspect): the downloaded file through the textureForPath
+// hook (main.cpp thumbnailTexture cache), the generated labelled
+// placeholder in mock mode, or the honest loading / failed /
+// no-image state. Ensures the download first (guarded, frame-safe).
+void drawCollectibleImage(cui_ctx *ui, WalletUiState &state,
+                          const wallet::Collectible &c, bool detail,
+                          bool mock, float size) {
+    NftImagePhase phase = ensureCollectibleImage(state, c, detail, mock);
+    std::string path = collectibleImagePath(state, c, detail);
+    cui_texture tex = 0;
+    bool mockPlaceholder = false;
+    if (!path.empty() && state.textureForPath)
+        tex = state.textureForPath(ui, path);
+    if (!tex && mock && phase == NftImagePhase::NotRequested) {
+        tex = mockNftTextureFor(ui, state);
+        mockPlaceholder = tex != 0;
+    }
+    if (tex) {
+        float height = size;
+        if (detail && c.imageWidth > 0 && c.imageHeight > 0)
+            height = std::max(
+                60.0f, std::min(size, size * static_cast<float>(
+                                                   c.imageHeight) /
+                                           static_cast<float>(
+                                               c.imageWidth)));
+        cui_image_opts io{};
+        io.width = CUI_PX(size);
+        io.height = CUI_PX(height);
+        io.radius = 8;
+        cui_image_ex(ui, tex, &io);
+        if (detail && mockPlaceholder)
+            note(ui, "Mock image — generated placeholder, not a real "
+                     "NFT image.");
+        return;
+    }
+    if (!detail) {
+        // Row-sized state chip; the preview carries the full text.
+        note(ui, phase == NftImagePhase::NoImage
+                     ? "[no image]"
+                     : phase == NftImagePhase::Failed
+                           ? "[image failed]"
+                           : phase == NftImagePhase::Ready
+                                 ? "[image]"
+                                 : "[image loading…]");
+        return;
+    }
+    switch (phase) {
+        case NftImagePhase::NoImage:
+            note(ui, "No image for this collectible.");
+            break;
+        case NftImagePhase::Downloading: {
+            cui_spinner_ex(ui, 24, nullptr);
+            const NftImageDownload *download = nftImageDownload(
+                state, c.imageFileId != 0 ? c.imageFileId
+                                          : c.thumbnailFileId);
+            std::string text = "Downloading image…";
+            if (download && download->totalSize > 0)
+                text += " (" +
+                        std::to_string(download->downloadedSize) +
+                        " / " + std::to_string(download->totalSize) +
+                        " bytes)";
+            noteStr(ui, text);
+            break;
+        }
+        case NftImagePhase::Failed: {
+            const NftImageDownload *download = nftImageDownload(
+                state, c.imageFileId != 0 ? c.imageFileId
+                                          : c.thumbnailFileId);
+            noteStr(ui, "Image download failed" +
+                            (download && !download->error.empty()
+                                 ? ": " + download->error
+                                 : std::string(".")));
+            if (download &&
+                download->attempts < kNftImageMaxAttempts &&
+                smallButton(ui, "Retry image download"))
+                (void)retryCollectibleImage(state, c, detail);
+            break;
+        }
+        case NftImagePhase::Ready:
+            // Downloaded but undecodable / no texture hook wired.
+            note(ui, "Image downloaded but cannot be displayed in "
+                     "this build.");
+            break;
+        case NftImagePhase::NotRequested: {
+            const NftImageDownload *download = nftImageDownload(
+                state, c.imageFileId != 0 ? c.imageFileId
+                                          : c.thumbnailFileId);
+            noteStr(ui, download && !download->error.empty()
+                            ? download->error
+                            : "Image not downloaded yet.");
+            break;
+        }
+    }
+}
 
 // ---------------------------------------------------------------- panel L1/L2
 void drawPanelMenu(cui_ctx *ui, WalletUiState &state, bool mock) {
@@ -2527,6 +3082,40 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
                             " earlier send(s) still pending — outcome "
                             "unknown, shown in the history below.");
     }
+    // msg_hash polling status for pending journal entries (wallet
+    // tail worker C): checking / scheduled / bound exhausted.
+    for (const auto &p : state.pendingSends) {
+        if (p.resolved || p.msgHashBase64.empty()) continue;
+        if (mock) {
+            note(ui, "Mock pending send — status polling does not "
+                     "run in mock mode.");
+            continue;
+        }
+        const TxPoll *poll = txPollFor(state, p.operationId);
+        if (!poll) continue;
+        if (poll->exhausted) {
+            noteStr(ui, "Pending transfer: automatic status checks "
+                        "stopped after " +
+                            std::to_string(poll->attempts) +
+                            " attempts — outcome still unknown.");
+            if (!poll->lastError.empty())
+                noteStr(ui, "Last check: " + poll->lastError);
+            if (smallButton(ui, "Check pending transfer now")) {
+                if (retryTxPoll(state, p.operationId))
+                    (void)pollPendingTransactions(state,
+                                                  walletNowMs());
+            }
+        } else if (poll->extra != 0) {
+            note(ui, "Checking pending transfer status…");
+        } else {
+            noteStr(ui, "Pending transfer — next status check "
+                        "scheduled (attempt " +
+                            std::to_string(poll->attempts + 1) + " of " +
+                            std::to_string(kTxPollMaxAttempts) + ").");
+            if (!poll->lastError.empty())
+                noteStr(ui, "Last check: " + poll->lastError);
+        }
+    }
     cui_separator(ui);
     // Info island (L2.7).
     if (!state.backupEnabled && !state.protectRowDismissed) {
@@ -2572,7 +3161,15 @@ void drawWalletPanel(cui_ctx *ui, WalletUiState &state, bool mock) {
             const auto &c = state.data.collectibles[i];
             std::string label = c.name + " — " + c.kind;
             if (c.onSale) label += " (on sale)";
-            if (actionRow(ui, label.c_str(), false)) {
+            cui_box row{};
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.gap = 8;
+            cui_row_begin(ui, &row);
+            drawCollectibleImage(ui, state, c, false, mock, 48);
+            bool tapped = actionRow(ui, label.c_str(), false);
+            cui_box_end(ui);
+            if (tapped) {
                 state.selectedCollectible = (int)i;
                 state.screen = WalletScreen::CollectiblePreview;
             }
@@ -3226,22 +3823,15 @@ void drawCollectiblePreview(cui_ctx *ui, WalletUiState &state, bool mock) {
     if (!c.ownerAddress.empty())
         labelRow(ui, "Owner", shortAddress(c.ownerAddress));
     if (!c.attributes.empty()) labelRow(ui, "Attributes", c.attributes);
-    // Image metadata is mapped (photoSize file id/dimensions); the
-    // download + render path is not wired in this build, so no
-    // picture is faked.
-    if (c.imageFileId != 0) {
-        std::string image = "Image file " +
-                            std::to_string(c.imageFileId);
-        if (c.imageWidth > 0 && c.imageHeight > 0)
-            image += " (" + std::to_string(c.imageWidth) + "x" +
-                     std::to_string(c.imageHeight) + ")";
-        image += c.imageLocalPath.empty()
-                     ? " — not downloaded in this build."
-                     : " — downloaded.";
-        noteStr(ui, image);
-    } else {
-        note(ui, "No image for this collectible.");
-    }
+    // NFT image (wallet tail worker C): downloaded via downloadFile
+    // and rendered through the cached thumbnail texture path;
+    // loading / failed / no-image states are shown as such, and mock
+    // mode shows the generated labelled placeholder.
+    drawCollectibleImage(ui, state, c, true, mock, 240);
+    if (!mock && c.imageFileId != 0 && c.imageWidth > 0 &&
+        c.imageHeight > 0)
+        noteStr(ui, "Image " + std::to_string(c.imageWidth) + "x" +
+                        std::to_string(c.imageHeight) + ".");
     if (c.onSale) {
         note(ui, "This collectible is listed for sale on-chain.");
         if (c.salePriceNano > 0)
@@ -4622,6 +5212,10 @@ bool drawWalletDialogs(cui_ctx *ui, WalletUiState &state, bool mock) {
     }
     if (!state.panelOpen || state.screen == WalletScreen::None)
         return false;
+    // Bounded msg_hash polling while any wallet screen is open;
+    // closing the wallet stops the schedule (in-flight answers may
+    // still reconcile, no new poll is issued).
+    if (!mock) (void)pollPendingTransactions(state, walletNowMs());
     switch (state.screen) {
         case WalletScreen::None: return false;
         case WalletScreen::Panel: drawWalletPanel(ui, state, mock); break;

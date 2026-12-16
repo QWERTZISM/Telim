@@ -54,6 +54,25 @@ struct RingtoneRow {
     std::string name;
     int32_t duration = 0;  // seconds
     bool mock = false;     // seeded mock row, not a server sound
+    // notificationSound.sound:file — preview source.
+    int32_t fileId = 0;
+    std::string localPath;  // file.local.path once downloaded
+    bool downloadComplete = false;
+};
+
+// What a preview press should do (pure; main.cpp executes it with
+// the FilesManager + AudioEngine it owns).
+enum class RingtonePreviewAction {
+    PlayLocal,    // localPath is downloaded: play it at slider volume
+    Download,     // fileId known, not downloaded: downloadFile first
+    NoFile,       // Default / No sound / mock row: nothing to play
+    Unavailable,  // custom row without a sound file in the response
+};
+struct RingtonePreview {
+    RingtonePreviewAction action = RingtonePreviewAction::NoFile;
+    std::string localPath;
+    int32_t fileId = 0;
+    float volume01 = 0.8f;  // slider volume mapped to 0..1
 };
 
 struct RingtonesState {
@@ -77,6 +96,12 @@ struct RingtonesState {
     bool uploadPending = false;
     int64_t uploadExtra = 0;   // @extra of the in-flight upload
     int64_t deletePendingId = 0;  // id main.cpp should remove (0 = none)
+    // Preview playback intents for main.cpp (owns AudioEngine):
+    bool previewRequested = false;     // play selected at volume
+    bool previewStopRequested = false;
+    int32_t previewFileId = 0;   // download in flight for preview
+    int64_t previewExtra = 0;    // @extra of that downloadFile
+    std::string previewReadyPath;  // downloaded: main plays + clears
 };
 
 // Pure: the sound id the selection means for a scope settings object:
@@ -86,6 +111,7 @@ struct RingtonesState {
 // (managers.h — pure request builders, same home as
 // buildSetProfilePhotoRequest).
 int64_t ringtonesSelectedSoundId(const RingtonesState &state);
+RingtonePreview ringtonePreviewFor(const RingtonesState &state);
 // Issue getSavedNotificationSounds through ApiWrap and record the
 // @extra in the state. Returns the @extra (0 when already in flight).
 int64_t requestRingtones(ApiWrap &api, RingtonesState &state);
@@ -155,6 +181,15 @@ enum class UsernameStatus {
     Error           // raw error text in statusText
 };
 
+// One row of the UsernamesList widget (usernames object :3131).
+struct UsernameEntry {
+    std::string name;
+    bool active = true;
+    bool editable = false;     // the one setUsername can change
+    bool collectible = false;  // Fragment collectible
+    bool localOnly = false;    // added/removed locally, not on server
+};
+
 struct UsernameState {
     bool open = false;
     // Target: Self (own username via setUsername) or Supergroup
@@ -166,6 +201,15 @@ struct UsernameState {
     bool isBot = false;
     std::string currentUsername;  // shown above the field
     std::vector<std::string> otherUsernames;  // peer's other usernames
+    std::vector<UsernameEntry> entries;  // UsernamesList rows
+    int selectedEntry = -1;
+    char addBuf[64] = "";
+    // Live persistence intents for main.cpp (toggle/reorder exist in
+    // TDLib; add/remove do not — those stay local-only, labelled).
+    bool togglePending = false;
+    std::string toggleName;
+    bool toggleActive = false;
+    bool reorderPending = false;
     char field[64] = "";
     std::string fieldPrev;  // field text as of the last frame (debounce)
     UsernameStatus status = UsernameStatus::Idle;
@@ -187,6 +231,17 @@ std::string usernameStatusText(UsernameStatus status,
 UsernameStatus mockUsernameCheck(const std::string &name);
 // Mock seeding: current username "telim_user", one other username.
 void seedMockUsername(UsernameState &state);
+// UsernamesList pure ops. Select loads the editor field. Add/remove
+// are local-only (no TDLib add/remove for user usernames); toggle
+// and reorder set the pending intents main.cpp sends live via
+// toggleUsernameIsActive / reorderActiveUsernames (or the
+// supergroup variants). Return false when the op is not allowed.
+bool usernamesListSelect(UsernameState &state, int index);
+bool usernamesListAdd(UsernameState &state, const std::string &name);
+bool usernamesListRemove(UsernameState &state, int index);
+bool usernamesListMove(UsernameState &state, int index, int delta);
+bool usernamesListToggleActive(UsernameState &state, int index);
+std::vector<std::string> usernamesActiveNames(const UsernameState &state);
 // Issue a live check through ApiWrap when the field passes the local
 // pre-check (records @extra, status=Checking). Returns the @extra
 // (0 when nothing was sent — local error shown instead).
