@@ -231,7 +231,7 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
     if (data.inlineMembers && !data.inlineMembers->empty()) {
         cui_box sec{};
         sec.width = CUI_FILL;
-        sec.gap = 6;
+        sec.gap = 2;
         sec.pad_x = 16;
         sec.pad_y = 14;
         cui_column_begin(ui, &sec);
@@ -244,18 +244,10 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
                                     ? "User " + std::to_string(m.userId)
                                     : m.name;
             std::string rid = "inspector-member-" + std::to_string(m.userId);
-            cui_card_opts co{};
-            co.id = rid.c_str();
-            co.hoverable = true;
-            co.muted = false;
-            co.width = CUI_FILL;
-            co.dir = CUI_ROW;
-            co.gap = 10;
-            co.align = CUI_ALIGN_CENTER;
-            co.pad_x = 2;
-            co.pad_y = 3;
-            // Rows read as a flat list: the card is only the hit target.
-            if (cui_card_begin(ui, &co)) data.clickedMemberUserId = m.userId;
+            // Batch 5: plain Fluid rows (flat, 12 radius hover), not
+            // boxed cards.
+            if (fluid_flat_row_begin(ui, rid.c_str(), 48, false, 0).clicked)
+                data.clickedMemberUserId = m.userId;
             cui_avatar_opts ao{};
             ao.size = 34;
             ao.status = m.status == "online" ? "online" : nullptr;
@@ -274,7 +266,7 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
             if (i < data.memberBadges.size() && !data.memberBadges[i].empty())
                 text(ui, data.memberBadges[i].c_str(), CUI_FONT_BODY, 11,
                      CUI_COLOR_ACCENT, true, CUI_FIT);
-            cui_card_end(ui);
+            fluid_flat_row_end(ui);
         }
         cui_box_end(ui);
         cui_separator(ui);

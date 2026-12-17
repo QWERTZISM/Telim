@@ -55,6 +55,157 @@ specific screen at startup for screenshots, e.g.
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
 
+## Polls batch 5 — polls, scheduled messages, pinned list, threads (18 Dec 2026)
+
+Branch `feature/polls-scheduled-threads`, cut from `main` at `e1563b4`
+(after PR #10). Implements roadmap batch 5 from the 16 Dec gap audit.
+TDLib calls were checked against `td_api.tl` on tdlib/td master
+(18 Dec 2026).
+
+**Polls and quizzes (`src/ui/polls.*`, bubbles in
+`src/ui/history_view.cpp`):** a poll renders inside its bubble: the
+question, the type line ("Public poll", "Anonymous quiz", "Final
+results"), then either the options to vote on (radio for single
+answer, check boxes for multiple answers, a "Vote" action once
+something is picked) or the results (percentage, option text, a bar per
+option, a mark on the user's choice). Quizzes mark the correct answer
+in green and a wrong pick in red, and offer the explanation inline.
+Voting and retracting use `setPollAnswer` (empty `option_ids` to
+retract; offered only for open, non-quiz polls with revoting), the
+sender can stop their open poll (`stopPoll`, behind a confirmation),
+and public polls with votes open a results dialog listing voters per
+option (`getPollVoters`, paged). `updatePoll` refreshes every loaded
+copy (history and scheduled list). "Create poll" in the chat header
+menu opens the New poll box: question, 2–12 options with add / remove,
+anonymous, multiple answers, quiz mode with the correct answer (radio
+beside the option) and an explanation; validation runs locally (empty
+question, fewer than two options, duplicates, lengths, missing correct
+answer) and the box sends `inputMessagePoll` (quiz index remapped past
+empty rows).
+
+**Checklists:** `messageChecklist` is in the current schema, so
+checklists are parsed and drawn (title, "2 of 4 done", tasks with check
+boxes, struck-through when done); tasks toggle with
+`markChecklistTasksAsDone` when `can_mark_tasks_as_done`. The New poll
+box has a Checklist tab that sends `inputMessageChecklist`; Telegram
+only accepts that from Premium accounts, so the tab says so and its
+Send is disabled without Premium.
+
+**Scheduled messages (`src/ui/sections.*`):** the Session keeps a
+scheduled list per chat (`getChatScheduledMessages`, plus every update
+whose message carries a `scheduling_state` — those no longer land in
+the history window, which was a bug). `chat.has_scheduled_messages` /
+`updateChatHasScheduledMessages` show a clock button in the chat
+header; the chat menu also has "Scheduled messages". The dialog groups
+messages by day (Today, Tomorrow, date, When online) with Send now
+(`editMessageSchedulingState` with a null state), Reschedule (the
+batch 3 schedule picker, then `editMessageSchedulingState`), Edit for
+text messages (`editMessageText`) and Delete (`deleteMessages`, with a
+confirmation). Each change reloads the list. Batch 3's schedule-from-
+send now goes through without a local history echo (scheduled and
+thread sends are untracked in `ApiWrap::sendText` /
+`sendFormattedText`), and mock mode schedules into the list instead of
+refusing.
+
+**Pinned messages:** the history loads every pin of the chat
+(`searchChatMessages` with `searchMessagesFilterPinned`) next to the
+existing `getChatPinnedMessage`. With several pins the bar's accent
+edge is segmented, the title numbers the shown pin ("Pinned message
+#2"), a click jumps to it and moves the bar to the next older pin, a
+list button opens the pinned list, and the pin button asks to unpin
+(`unpinChatMessage`, existing confirm box) when the viewer may pin
+(private chats, admins, or groups whose permissions allow it), else it
+only hides the bar. The pinned list dialog shows every pin with sender
+and date, jumps to one, unpins one, or unpins all
+(`unpinAllChatMessages`, confirmation). Pin / unpin updates keep the
+bar's list in step.
+
+**Threads and comments:** messages with `interaction_info.reply_info`
+show a bar at the bottom of the bubble — "Leave a comment" / "N
+comments" on channel posts, "N replies" on group messages with a
+thread — and the message menu gets "View comments" / "View replies".
+Opening it replaces the chat column with the thread: a header with
+Back (or Escape), the root post first, the replies in the batch 2
+bubble list (its own scroll state, older pages on scroll), and a
+composer that sends into the thread (`sendMessage` with `topic_id`
+`messageTopicThread`, to the discussion chat for channel comments).
+Live: `getMessageThread` → `getMessageThreadHistory`, and new / sent /
+deleted messages of the thread are picked up from the update stream.
+Polls inside a thread vote like anywhere else.
+
+**Batch 4 leftovers:** captions now render their formatting entities
+(`Media::captionEntities`); the inspector's inline members are plain
+Fluid rows (flat, 12 radius hover) instead of boxed cards. Poll
+previews in the chat list read the formattedText question (they showed
+"[Poll]" only).
+
+**Mock:** Weekend Club's last messages yesterday are a public poll the
+user voted in, a quiz answered wrong, a pinned checklist, an anonymous
+multiple-answer poll not voted yet and a message with five replies;
+the chat has two pins (checklist + itinerary) and four scheduled
+messages plus one "when online". Telegram News posts carry comments
+(six on the second post). Dev hooks (mock only):
+`TELIM_DEBUG_POLLS=results | vote | quiz | explain | checklist | create
+| quiz-create | checklist-create | create-error | voters | stop`,
+`TELIM_DEBUG_SCHEDULED=1 | empty | edit | delete | reschedule`,
+`TELIM_DEBUG_PINNED=list | unpinall | cycle` (`1` keeps the old
+pin-the-first-message hook), `TELIM_DEBUG_THREAD=comments | replies |
+empty`.
+
+**Tests:** `tests/test_polls_threads.cpp` (CTest `polls_threads`, 261
+checks): poll / quiz / checklist parsing (current formattedText schema
+and the older string fields), message fields (scheduling state, thread
+from `topic_id` or `message_thread_id`, reply info, channel post,
+caption entities, chat flags), the scheduled store (routing of
+scheduled updates out of history, ordering, upsert / remove / delete),
+vote logic and labels, local votes / retract / close / checklist
+toggles, `updatePoll`, request shapes (`setPollAnswer`, `stopPoll`,
+`getPollVoters`, `markChecklistTasksAsDone`, `inputMessagePoll`
+regular and quiz, `inputMessageChecklist`, `sendMessage` with
+`topic_id`, `getChatScheduledMessages`, `editMessageSchedulingState`
+now / date / when online, `deleteMessages`, `editMessageText`,
+pinned search, `unpinChatMessage`, `unpinAllChatMessages`,
+`getMessageThread`, `getMessageThreadHistory`), draft validation and
+limits, voters parsing and routing, scheduled labels, the pinned bar
+(list, cycling, removal, titles, response routing, rights), thread
+info / history merge / live observation / synthetic chat, section
+response routing, menu items, and that thread and scheduled sends leave
+no history echo. 48 CTest suites (47 + `polls_threads`).
+
+**Screenshots** (`shots/batch5/` in the build dir, not committed): main
+view light and dark at 1440×900 and 1024×768, poll results, vote mode
+with a multi-answer selection, quiz with explanation, checklist, New
+poll / quiz / checklist box, validation error, voters dialog, stop poll
+confirmation, scheduled list (and edit, delete, reschedule, empty),
+pinned list and unpin all, comments and replies threads (light and
+dark). There is no poll or thread render in the Fluid kit; these
+follow its tokens (bubble, radii, accent, field and line colours,
+dialog and empty-state patterns).
+
+**Known limits:**
+
+- **Live TDLib is untested:** TDLib is not built in the development
+  sandbox and the sandbox cannot reach Telegram. Every request above is
+  covered by request-shape unit tests and mock mode only; the response
+  handling (`messageThreadInfo`, thread history, pinned search, voters,
+  scheduled list, `updatePoll`) by parsing tests on hand-written
+  frames.
+- Thread replies are read from `topic_id` (current schema) or
+  `message_thread_id`; how TDLib 1.8.71 (the pinned build) reports the
+  discussion copy of a channel post has not been checked live.
+- Poll and option media, poll descriptions, adding options to an
+  existing poll, open period / close date and hiding results until the
+  poll closes are not offered when creating, and not drawn.
+- Checklists: adding tasks to an existing checklist (`addChecklistTasks`)
+  has no UI yet.
+- Scheduled: repeat periods are kept as sent but cannot be set; media
+  captions cannot be edited from the list.
+- The thread view is a reading-and-replying view: media opens from the
+  chat, and message actions other than reply, copy and poll actions
+  point there.
+- Voter lists in mock mode show the poll's recent voters under the
+  leading option only (per-option voters need the server).
+
 ## Stories + inspector batch 4 — stories strip, inspector, formatted bubbles (18 Dec 2026)
 
 Branch `feature/stories-inspector`, cut from `main` at `c4b02fe` (after

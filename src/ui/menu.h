@@ -91,6 +91,11 @@ enum class MenuAction {
     // History batch 2.
     kCopyLink = 37,          // getMessageLink (supergroups / channels)
     kSelect = 38,            // enter multi-select with this message
+    // Batch 5
+    kViewReplies = 39,       // open the message's comments / reply thread
+    kRetractVote = 40,       // setPollAnswer with no options
+    kStopPoll = 41,          // stopPoll (confirm)
+    kPollResults = 42,       // getPollVoters dialog
 };
 
 // What the chat menu may offer for one chat, from its type and the
@@ -176,6 +181,10 @@ Menu messageContextMenu(const data::Message &msg, bool mine);
 // `canCopyLink` (supergroup / channel), "Copy message link".
 Menu messageContextMenu(const data::Message &msg, bool mine,
                         bool canCopyLink);
+// Batch 5 items (also added by the 3-argument form): "View comments" /
+// "View replies" when the message has a thread, and for polls "Retract
+// vote" (voted, open, not a quiz), "View results" (public poll with
+// votes) and "Stop poll" (own open poll).
 
 // Mute submenu (menu/menu_mute.cpp:323-371): mute-forever toggle, preset
 // durations (default 8 hours, kMuteDurSecondsDefault = 8 * 3600), and a

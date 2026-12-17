@@ -55,7 +55,7 @@ an overlay panel and then a single pane on smaller windows.
 **Conversations**
 - Message history with date dividers, sender grouping, reply quotes,
   forwarded headers and edit marks
-- Formatted messages: bold, italic, underline, strikethrough, spoilers
+- Formatted messages and captions: bold, italic, underline, strikethrough, spoilers
   (tap to reveal), inline code and code blocks, and clickable links
 - Smooth history that keeps your reading position while older messages
   load, with an "Unread messages" marker when you open a chat
@@ -82,7 +82,15 @@ an overlay panel and then a single pane on smaller windows.
 - Send silently, send when online, and scheduled messages
 - Send photos, videos and files, as albums or as documents, with captions
 - Bot inline keyboards, reply keyboards and callback buttons
-- Pinned-message bar
+- Pinned-message bar that cycles through every pin, and a list of all
+  pinned messages with unpin and unpin all
+- Polls and quizzes: vote, retract, see results and voters, stop your
+  own poll, and create polls and quizzes with up to 12 options
+- Checklists: tick tasks off, and create checklists with Telegram Premium
+- Scheduled messages: see them per chat, send now, reschedule, edit or
+  delete
+- Comments on channel posts and reply threads in groups, with replies
+  sent into the thread
 
 **Media**
 - Photo viewer with zoom and pan, album navigation and saving

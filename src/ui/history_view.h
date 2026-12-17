@@ -42,7 +42,13 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
 // Fluid pinned-message strip (53 px): accent edge, "Pinned message",
 // the text, a pin button that hides the strip. A click jumps to the
 // message. Draws nothing when there is no pinned message.
-void drawPinnedStrip(cui_ctx *ui, HistoryState &state);
+// Batch 5: with several pins the accent edge is segmented, the title
+// numbers the shown pin, a click jumps to it and moves to the next
+// older pin, a list button opens the pinned list (action->
+// openPinnedList) and the pin button asks to unpin it when the viewer
+// may (action->unpinBarMessageId), else hides the bar.
+void drawPinnedStrip(cui_ctx *ui, HistoryState &state,
+                     HistoryAction *action = nullptr);
 
 // Row keys for non-message rows (message rows use the message id; an
 // album row uses the id of its first message).

@@ -804,9 +804,16 @@ int64_t ApiWrap::getChatEventLog(int64_t chatId, int64_t fromEventId,
 // ---------------------------------------------------------------- sending
 int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
                           const SendOptions &opts) {
-    data::Session::LocalEcho echo =
-        session_.insertLocalMessage(chatId, text, "Text");
-    if (echo.tempId == 0) return 0;
+    // Batch 5: scheduled and thread sends have no history echo (the
+    // message lands in the scheduled list / the thread view from its
+    // update), so they go out untracked.
+    const bool noEcho = opts.scheduleDate != 0 || opts.sendWhenOnline ||
+                        opts.threadId != 0;
+    data::Session::LocalEcho echo;
+    if (!noEcho) {
+        echo = session_.insertLocalMessage(chatId, text, "Text");
+        if (echo.tempId == 0) return 0;
+    }
     Json preview = obj("linkPreviewOptions");
     preview.set("is_disabled", Json::makeBool(true));
     preview.set("url", Json::makeStr(""));
@@ -819,20 +826,25 @@ int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
     content.set("clear_draft", Json::makeBool(opts.clearDraft));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageTopic(0));
+    req.set("topic_id", messageTopic(opts.threadId));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());
     req.set("input_message_content", std::move(content));
+    if (noEcho) return td_.send(req);
     return trackSend(req, echo.sendingId);
 }
 
 int64_t ApiWrap::sendFormattedText(int64_t chatId, const std::string &plain,
                                    const Json &formatted,
                                    const SendOptions &opts) {
-    data::Session::LocalEcho echo =
-        session_.insertLocalMessage(chatId, plain, "Text");
-    if (echo.tempId == 0) return 0;
+    const bool noEcho = opts.scheduleDate != 0 || opts.sendWhenOnline ||
+                        opts.threadId != 0;
+    data::Session::LocalEcho echo;
+    if (!noEcho) {
+        echo = session_.insertLocalMessage(chatId, plain, "Text");
+        if (echo.tempId == 0) return 0;
+    }
     Json preview = obj("linkPreviewOptions");
     preview.set("is_disabled", Json::makeBool(true));
     preview.set("url", Json::makeStr(""));
@@ -845,11 +857,12 @@ int64_t ApiWrap::sendFormattedText(int64_t chatId, const std::string &plain,
     content.set("clear_draft", Json::makeBool(opts.clearDraft));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageTopic(0));
+    req.set("topic_id", messageTopic(opts.threadId));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());
     req.set("input_message_content", std::move(content));
+    if (noEcho) return td_.send(req);
     return trackSend(req, echo.sendingId);
 }
 
@@ -1561,6 +1574,13 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             session_.setUnreadReactions(
                 fieldInt(u, "chat_id"),
                 (int)fieldInt(u, "unread_reaction_count"));
+        } else if (t == "updatePoll") {
+            // Batch 5: fresh results / close state for every loaded
+            // copy of the poll.
+            if (const Json *p = u.find("poll")) session_.applyPollUpdate(*p);
+        } else if (t == "updateChatHasScheduledMessages") {
+            session_.setHasScheduledMessages(
+                fieldInt(u, "chat_id"), [&] { const Json *h = u.find("has_scheduled_messages"); return h && h->asBool(); }());
         } else if (t == "updateChatUnreadPollVoteCount") {
             session_.setUnreadPollVotes(
                 fieldInt(u, "chat_id"),

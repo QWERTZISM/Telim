@@ -100,6 +100,8 @@
 #include "ui/history_view.h"
 #include "ui/stories_strip.h"
 #include "ui/inspector.h"
+#include "ui/polls.h"
+#include "ui/sections.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
@@ -401,6 +403,99 @@ void seedMockHistoryCore() {
     all[kMockPinnedId - 1].senderId = 101;
     all[kMockPinnedId - 1].mine = false;
     all[kMockPinnedId - 1].isPinned = true;
+    // Batch 5: yesterday's last messages are a public poll (voted), a
+    // quiz (answered wrong), a pinned checklist, a multiple-answer
+    // anonymous poll (not voted) and a message with a reply thread.
+    {
+        auto opt = [](const char *t, int votes, bool chosen) {
+            Message::PollOption o;
+            o.text = t;
+            o.voterCount = votes;
+            o.chosen = chosen;
+            return o;
+        };
+        auto pct = [](Message::Poll &p) {
+            for (auto &o : p.options)
+                o.percent = p.totalVoters ? (o.voterCount * 100 + p.totalVoters / 2) /
+                                                p.totalVoters
+                                          : 0;
+        };
+        Message &a = all[595];
+        a.senderId = 101;
+        a.mine = false;
+        a.kind = "messagePoll";
+        a.text = "[Poll] Where should we eat on Saturday?";
+        a.poll.valid = true;
+        a.poll.id = 7001;
+        a.poll.question = "Where should we eat on Saturday?";
+        a.poll.options = {opt("Tapas bar in El Born", 5, true),
+                          opt("Seafood at Barceloneta", 2, false),
+                          opt("Pizza near the hotel", 1, false)};
+        a.poll.totalVoters = 8;
+        a.poll.anonymous = false;
+        a.poll.canGetVoters = true;
+        a.poll.recentVoters = {101, 102, 104};
+        pct(a.poll);
+        Message &q = all[596];
+        q.senderId = 102;
+        q.mine = false;
+        q.kind = "messagePoll";
+        q.text = "[Poll] Which city is the Sagrada Família in?";
+        q.poll.valid = true;
+        q.poll.id = 7002;
+        q.poll.question = "Which city is the Sagrada Família in?";
+        q.poll.quiz = true;
+        q.poll.revoting = false;
+        q.poll.options = {opt("Madrid", 2, true), opt("Barcelona", 6, false),
+                          opt("Valencia", 1, false)};
+        q.poll.totalVoters = 9;
+        q.poll.correct = {1};
+        q.poll.explanation = "Gaudí's basilica is in Barcelona — we're seeing it "
+                             "on Sunday at 15:00.";
+        pct(q.poll);
+        Message &c = all[597];
+        c.senderId = 0;
+        c.mine = true;
+        c.kind = "messageChecklist";
+        c.text = "[Checklist] Packing list";
+        c.isPinned = true;
+        c.checklist.valid = true;
+        c.checklist.title = "Packing list";
+        c.checklist.canMarkDone = true;
+        c.checklist.canAddTasks = true;
+        auto task = [](int32_t id, const char *t, int64_t by) {
+            Message::ChecklistTask k;
+            k.id = id;
+            k.text = t;
+            k.completedBy = by;
+            k.completionDate = by ? 1 : 0;
+            return k;
+        };
+        c.checklist.tasks = {task(1, "Passports", 101), task(2, "Phone chargers", 0),
+                             task(3, "Sunscreen", 100), task(4, "Printed tickets", 0)};
+        Message &m = all[598];
+        m.senderId = 104;
+        m.mine = false;
+        m.kind = "messagePoll";
+        m.text = "[Poll] What time should we leave on Friday?";
+        m.poll.valid = true;
+        m.poll.id = 7003;
+        m.poll.question = "What time should we leave on Friday?";
+        m.poll.multiple = true;
+        m.poll.options = {opt("Straight after work (17:30)", 3, false),
+                          opt("After dinner (20:00)", 2, false),
+                          opt("Early Saturday (06:00)", 2, false),
+                          opt("Whatever the group picks", 1, false)};
+        m.poll.totalVoters = 6;
+        pct(m.poll);
+        Message &r = all[599];
+        r.senderId = 103;
+        r.mine = false;
+        r.text = "Plan for Sunday: beach in the morning, Sagrada Família at 15:00. "
+                 "Thoughts in the thread 👇";
+        r.hasReplyInfo = true;
+        r.replyCount = 5;
+    }
     // Today, in the shape of the Fluid reference.
     std::string F = g_fixturesDir.empty() ? std::string() : g_fixturesDir + "/";
     all.push_back(msg(900, 101,
@@ -586,6 +681,21 @@ void seedMockBatch4() {
         wc->memberStatus = 3;  // composer::Member::Creator
         wc->canBeReported = true;
     }
+}
+
+// Batch 5 mock data: comments on Telegram News posts and the Weekend
+// Club scheduled messages (polls / checklist / thread are in
+// seedMockHistoryCore). Mock mode only.
+void seedMockBatch5() {
+    if (telim::data::Chat *news = g_session.chat(-4)) {
+        for (telim::data::Message &m : news->messages) {
+            m.isChannelPost = true;
+            m.hasReplyInfo = true;
+            m.replyCount = m.id == 2 ? 6 : 0;
+        }
+    }
+    telim::sections::seedMockScheduled(g_session, kMockWeekendClub,
+                                       (int64_t)std::time(nullptr));
 }
 
 void seedMockData() {
@@ -1199,6 +1309,7 @@ void seedMockData() {
     }
     seedMockHistoryCore();
     seedMockBatch4();
+    seedMockBatch5();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -1277,6 +1388,18 @@ bool g_storiesDirty = false;  // a StoryUpdated event arrived: rebuild items
 // Batch 4: stories strip / own-story sheets and inspector dialogs.
 telim::ui::storystrip::State g_storyStrip;
 telim::inspector::State g_inspector;
+// Batch 5: poll/checklist creation box, poll voters dialog, the
+// scheduled / pinned sections and the thread view, the stop-poll
+// confirmation, and the dev hooks that open each state (mock).
+telim::polls::CreateState g_pollCreate;
+telim::polls::VotersState g_pollVoters;
+telim::sections::State g_sections;
+int64_t g_stopPollChatId = 0, g_stopPollId = 0;
+std::string g_debugPolls;      // TELIM_DEBUG_POLLS
+std::string g_debugScheduled;  // TELIM_DEBUG_SCHEDULED
+std::string g_debugPinned;     // TELIM_DEBUG_PINNED (list|unpinall)
+std::string g_debugThread;     // TELIM_DEBUG_THREAD (comments|replies)
+int g_debugBatch5Frames = 0;
 std::string g_debugStories;    // TELIM_DEBUG_STORIES (mock)
 std::string g_debugInspector;  // TELIM_DEBUG_INSPECTOR=<members|media|...>
 int g_debugB4Frames = 0;
@@ -1582,6 +1705,8 @@ void applyUpdates(const std::vector<Json> &updates) {
                     if (g_unpinAllPendingChatId == g_selectedChatId) {
                         g_historyState.pinnedMessageId = 0;
                         g_historyState.pinnedText.clear();
+                        g_historyState.pinnedIds.clear();
+                        g_historyState.pinnedTexts.clear();
                     }
                     g_pendingToastText = "All messages unpinned";
                 } else {
@@ -1607,6 +1732,11 @@ void applyUpdates(const std::vector<Json> &updates) {
             const Json *pin = frame.find("is_pinned");
             if (cid && mid && cid->asInt() == g_selectedChatId) {
                 bool pinned = pin ? pin->asBool(false) : false;
+                // Batch 5: keep the bar's list of pins in step.
+                if (!pinned)
+                    telim::history::pinnedRemove(g_historyState, mid->asInt());
+                else if (!g_historyState.pinnedIds.empty())
+                    g_historyState.pinnedRequestedForChat = 0;  // refetch
                 if (!pinned &&
                     mid->asInt() == g_historyState.pinnedMessageId) {
                     g_historyState.pinnedMessageId = 0;
@@ -1656,6 +1786,11 @@ void applyUpdates(const std::vector<Json> &updates) {
             continue;
         if (telim::inspector::applyResponse(g_inspector, g_session, frame))
             continue;
+        // Batch 5: voters pages, scheduled / pinned / thread responses
+        // (consumed) and the thread / list observers (not consumed).
+        if (telim::polls::applyVotersResponse(g_pollVoters, frame)) continue;
+        if (telim::sections::applyFrame(g_sections, g_session, frame)) continue;
+        if (telim::history::applyPinnedListResponse(g_historyState, frame)) continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
         if (g_gifBotRequestExtra != 0) {
@@ -2580,7 +2715,19 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
     // server, and silent is a server-side flag. Say so instead of
     // pretending the message was scheduled.
     if (extra.scheduleDate != 0 || extra.sendWhenOnline) {
-        // The caller (schedule picker) already toasts; nothing is sent.
+        // Batch 5: mock scheduling lands in the chat's scheduled list
+        // (the server's job live); it is never sent from mock mode.
+        telim::data::Message m;
+        m.id = nextMockMsgId();
+        m.chatId = chatId;
+        m.text = ft.text;
+        m.mine = true;
+        m.date = (int64_t)std::time(nullptr);
+        m.scheduled = true;
+        m.scheduleDate = extra.scheduleDate;
+        m.sendWhenOnline = extra.sendWhenOnline;
+        m.replyToId = replyToId;
+        g_session.upsertScheduled(m);
         return;
     }
     telim::data::Message m;
@@ -3194,6 +3341,89 @@ void executeHistoryCoreActions(cui_ctx *ui, int64_t chatId,
 // composer's edit mode; Delete opens the delete box (drawn by
 // drawOverlayBoxes); React opens the reaction picker; Pin opens the
 // pin-message confirm box.
+// Batch 5: vote / retract (empty) on a poll, live or mock.
+void pollVote(cui_ctx *ui, int64_t chatId, int64_t messageId,
+              const std::vector<int> &options) {
+    if (g_mock) {
+        bool inThread = g_sections.thread.open;
+        bool done = g_session.applyLocalPollVote(chatId, messageId, options,
+                                                 g_session.myUserId());
+        if (!done && inThread) {
+            // A poll inside the open thread (not in the Session window).
+            for (auto &m : g_sections.thread.messages)
+                if (m.id == messageId && m.poll.valid) {
+                    for (auto &o : m.poll.options) {
+                        if (o.chosen) { o.voterCount--; m.poll.totalVoters--; }
+                        o.chosen = false;
+                    }
+                    for (int i : options) { m.poll.options[i].chosen = true; m.poll.options[i].voterCount++; }
+                    if (!options.empty()) m.poll.totalVoters++;
+                    for (auto &o : m.poll.options)
+                        o.percent = m.poll.totalVoters > 0 ? o.voterCount * 100 / m.poll.totalVoters : 0;
+                }
+        }
+        if (options.empty()) cui_toast_ex(ui, "Vote retracted", nullptr);
+        return;
+    }
+    g_api.client().send(telim::polls::setPollAnswerRequest(chatId, messageId, options));
+    // Optimistic: mark the options as being chosen until updatePoll.
+    if (telim::data::Message *m = g_session.findWindowMessage(chatId, messageId))
+        for (int i = 0; i < (int)m->poll.options.size(); i++)
+            m->poll.options[i].beingChosen =
+                std::find(options.begin(), options.end(), i) != options.end();
+}
+
+// Batch 5: the poll / checklist / thread / pinned actions a message
+// list returned (main chat or the thread view).
+void executeBatch5Actions(cui_ctx *ui, int64_t chatId,
+                          const telim::history::HistoryAction &action) {
+    if (action.pollVoteMessageId != 0)
+        pollVote(ui, chatId, action.pollVoteMessageId, action.pollVoteOptions);
+    if (action.pollVotersMessageId != 0)
+        telim::polls::openVoters(g_pollVoters, chatId, action.pollVotersMessageId);
+    if (action.pollStopMessageId != 0) {
+        g_stopPollChatId = chatId;
+        g_stopPollId = action.pollStopMessageId;
+    }
+    if (action.checklistMessageId != 0) {
+        if (g_mock) {
+            g_session.applyLocalChecklistToggle(
+                chatId, action.checklistMessageId, action.checklistTaskId,
+                action.checklistDone, g_session.myUserId(),
+                (int32_t)std::time(nullptr));
+        } else {
+            std::vector<int32_t> on, off;
+            (action.checklistDone ? on : off).push_back(action.checklistTaskId);
+            g_api.client().send(telim::polls::markTasksRequest(
+                chatId, action.checklistMessageId, on, off));
+        }
+    }
+    if (action.openThreadMessageId != 0)
+        telim::sections::openThread(g_sections, chatId, action.openThreadMessageId,
+                                    g_session, g_api, g_mock);
+    if (action.openPinnedList) {
+        telim::sections::openPinned(g_sections, chatId, g_session, g_api, g_mock);
+        if (g_mock) {
+            // Pins outside the window (the mock archive) join the list.
+            auto it = g_mockArchive.find(chatId);
+            if (it != g_mockArchive.end())
+                for (auto r = it->second.rbegin(); r != it->second.rend(); ++r) {
+                    bool listed = std::find(g_historyState.pinnedIds.begin(),
+                                            g_historyState.pinnedIds.end(), r->id) !=
+                                  g_historyState.pinnedIds.end();
+                    bool have = false;
+                    for (const auto &p : g_sections.pinned) have = have || p.id == r->id;
+                    if (listed && !have) g_sections.pinned.push_back(*r);
+                }
+            std::sort(g_sections.pinned.begin(), g_sections.pinned.end(),
+                      [](const telim::data::Message &a, const telim::data::Message &b) {
+                          return a.id > b.id;
+                      });
+        }
+    }
+    if (action.unpinBarMessageId != 0) openUnpinBox(chatId, action.unpinBarMessageId);
+}
+
 void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
                               int64_t messageId) {
     using telim::menu::MenuAction;
@@ -3273,6 +3503,21 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             break;
         case MenuAction::kUnpinMessage:  // boxes-A
             openUnpinBox(chatId, messageId);
+            break;
+        // Batch 5: threads and polls from the message menu.
+        case MenuAction::kViewReplies:
+            telim::sections::openThread(g_sections, chatId, messageId, g_session,
+                                        g_api, g_mock);
+            break;
+        case MenuAction::kRetractVote:
+            pollVote(ui, chatId, messageId, {});
+            break;
+        case MenuAction::kPollResults:
+            telim::polls::openVoters(g_pollVoters, chatId, messageId);
+            break;
+        case MenuAction::kStopPoll:
+            g_stopPollChatId = chatId;
+            g_stopPollId = messageId;
             break;
         case MenuAction::kReportMessage:  // boxes-A
             openReportBox(chatId, messageId);
@@ -3659,6 +3904,193 @@ void runBatch4Debug(cui_ctx *ui) {
     }
 }
 
+// ---- batch 5: poll box, voters, scheduled / pinned sections ----------
+void runBatch5Debug(cui_ctx *ui) {
+    if (!g_mock || (g_debugPolls.empty() && g_debugScheduled.empty() &&
+                    g_debugPinned.empty() && g_debugThread.empty()))
+        return;
+    int f = ++g_debugBatch5Frames;
+    if (f < 8) cui_request_redraw(ui);
+    if (f == 2) {
+        int64_t target = g_debugThread == "comments" ? -4 : kMockWeekendClub;
+        int idx = findChatIndex(target);
+        if (idx >= 0) selectChat(idx);
+    }
+    if (f != 4) return;
+    const int64_t wc = kMockWeekendClub;
+    namespace hl = telim::history_list;
+    const std::string &p = g_debugPolls;
+    if (p == "results" || p == "vote" || p == "quiz" || p == "checklist" ||
+        p == "explain") {
+        int64_t id = p == "results" ? 596 : p == "quiz" || p == "explain" ? 597
+                     : p == "checklist" ? 598 : 599;
+        hl::requestJump(g_historyState.jump, id, cui_time(ui));
+        if (p == "explain") g_historyState.pollExplainId = 597;
+        if (p == "vote") g_historyState.pollSelection[599] = {1, 2};
+    } else if (p == "create" || p == "quiz-create" || p == "checklist-create" ||
+               p == "create-error") {
+        telim::polls::openCreate(g_pollCreate, wc, 0, p == "checklist-create");
+        auto &d = g_pollCreate.poll;
+        std::snprintf(d.question, sizeof d.question, "%s",
+                      p == "quiz-create" ? "Which beach is closest to the hotel?"
+                                         : "Dinner on Sunday?");
+        std::snprintf(d.options[0], sizeof d.options[0], "%s",
+                      p == "quiz-create" ? "Barceloneta" : "Paella by the sea");
+        std::snprintf(d.options[1], sizeof d.options[1], "%s",
+                      p == "quiz-create" ? "Bogatell" : "Tapas crawl");
+        telim::polls::addOption(d);
+        std::snprintf(d.options[2], sizeof d.options[2], "%s",
+                      p == "quiz-create" ? "Nova Icària" : "Cook at the flat");
+        if (p == "quiz-create") {
+            d.quiz = true;
+            d.correct = 0;
+            std::snprintf(d.explanation, sizeof d.explanation, "%s",
+                          "Barceloneta is a 5 minute walk from the hotel.");
+        }
+        if (p == "checklist-create") {
+            auto &c = g_pollCreate.list;
+            std::snprintf(c.title, sizeof c.title, "%s", "Before we fly");
+            std::snprintf(c.tasks[0], sizeof c.tasks[0], "%s", "Check in online");
+            std::snprintf(c.tasks[1], sizeof c.tasks[1], "%s", "Print boarding passes");
+        }
+        if (p == "create-error") {
+            d.question[0] = '\0';
+            g_pollCreate.submitted = true;
+        }
+    } else if (p == "voters") {
+        telim::polls::openVoters(g_pollVoters, wc, 596);
+    } else if (p == "stop") {
+        hl::requestJump(g_historyState.jump, 599, cui_time(ui));
+        g_stopPollChatId = wc;
+        g_stopPollId = 599;
+    }
+    const std::string &sc = g_debugScheduled;
+    if (!sc.empty()) {
+        if (sc == "empty") {
+            telim::sections::openScheduled(g_sections, -2, g_session, g_api, true);
+        } else {
+            telim::sections::openScheduled(g_sections, wc, g_session, g_api, true);
+            if (sc == "edit") {
+                g_sections.editId = 9002;
+                std::snprintf(g_sections.editBuf, sizeof g_sections.editBuf, "%s",
+                              "Happy birthday, Maya! 🎂 See you tonight");
+            } else if (sc == "delete") {
+                g_sections.deleteId = 9003;
+            } else if (sc == "reschedule") {
+                g_sections.reschedule = telim::completion::SchedulePickerState{};
+                g_sections.reschedule.open = true;
+                g_sections.reschedule.chatId = wc;
+                g_sections.reschedule.text = "Don't forget the passports";
+                g_sections.rescheduleId = 9003;
+            }
+        }
+    }
+    const std::string &pn = g_debugPinned;
+    if (pn == "list" || pn == "unpinall") {
+        telim::history::HistoryAction a;
+        a.openPinnedList = true;
+        executeBatch5Actions(ui, wc, a);
+        if (pn == "unpinall") g_sections.unpinAllOpen = true;
+    } else if (pn == "cycle") {
+        telim::history::pinnedCycleNext(g_historyState);
+    }
+    if (g_debugThread == "comments") {
+        telim::sections::openThread(g_sections, -4, 2, g_session, g_api, true);
+    } else if (g_debugThread == "replies") {
+        telim::sections::openThread(g_sections, wc, 600, g_session, g_api, true);
+    } else if (g_debugThread == "empty") {
+        telim::sections::openThread(g_sections, -4, 1, g_session, g_api, true);
+    }
+}
+
+void drawBatch5Overlays(cui_ctx *ui) {
+    runBatch5Debug(ui);
+    // Poll / quiz / checklist creation box.
+    if (g_pollCreate.open) {
+        telim::polls::CreateResult r =
+            telim::polls::drawCreateBox(ui, g_pollCreate, g_mock || g_session.isPremium());
+        if (r.send) {
+            int64_t chatId = g_pollCreate.chatId;
+            int64_t now = (int64_t)std::time(nullptr);
+            if (g_mock) {
+                telim::data::Message m =
+                    r.isChecklist ? telim::polls::mockMessage(g_pollCreate.list, nextMockMsgId(), now)
+                                  : telim::polls::mockMessage(g_pollCreate.poll, nextMockMsgId(), now);
+                m.chatId = chatId;
+                if (g_pollCreate.threadId != 0 && g_sections.thread.open) {
+                    m.threadId = g_pollCreate.threadId;
+                    g_sections.thread.messages.push_back(m);
+                } else {
+                    g_session.addMessage(chatId, m);
+                }
+            } else {
+                g_api.client().send(telim::polls::sendPollRequest(
+                    chatId, r.content, g_pollCreate.threadId, 0));
+            }
+            cui_toast_ex(ui, r.isChecklist ? "Checklist sent" : "Poll sent", nullptr);
+            g_pollCreate.open = false;
+        }
+    }
+    // Poll voters / results.
+    if (g_pollVoters.open) {
+        const telim::data::Message *m = nullptr;
+        if (const telim::data::Chat *c = g_session.chat(g_pollVoters.chatId))
+            m = telim::history::findMessageInWindow(*c, g_pollVoters.messageId);
+        if (!m && g_sections.thread.open)
+            for (const auto &tm : g_sections.thread.messages)
+                if (tm.id == g_pollVoters.messageId) m = &tm;
+        telim::polls::drawVoters(ui, g_pollVoters, m, g_session, g_api, g_mock);
+    }
+    // Stop poll confirmation.
+    if (g_stopPollId != 0) {
+        bool open = true;
+        cui_dialog_opts d{};
+        d.width = 380;
+        if (cui_dialog_begin(ui, "Stop poll?", &open, &d)) {
+            cui_text_opts to{};
+            to.size = 14;
+            to.color = CUI_COLOR_TEXT_SECONDARY;
+            cui_text_ex(ui, "Nobody can vote after this and the final results are shown. "
+                            "This can't be undone.", &to);
+            cui_dialog_footer_begin(ui);
+            cui_button_opts cb{};
+            cb.variant = CUI_BUTTON_GHOST;
+            if (cui_button_ex(ui, "Cancel", &cb)) open = false;
+            cui_button_opts ok{};
+            ok.variant = CUI_BUTTON_DANGER;
+            if (cui_button_ex(ui, "Stop poll", &ok)) {
+                if (g_mock)
+                    g_session.applyLocalPollClose(g_stopPollChatId, g_stopPollId);
+                else
+                    g_api.client().send(
+                        telim::polls::stopPollRequest(g_stopPollChatId, g_stopPollId));
+                cui_toast_ex(ui, "Poll stopped", nullptr);
+                open = false;
+            }
+            cui_dialog_footer_end(ui);
+            cui_dialog_end(ui);
+        }
+        if (!open) g_stopPollId = 0;
+    }
+    // Scheduled + pinned sections.
+    telim::sections::Result sr =
+        telim::sections::drawSections(ui, g_sections, g_session, g_api, g_mock);
+    if (sr.jumpToMessageId != 0)
+        telim::history_list::requestJump(g_historyState.jump, sr.jumpToMessageId,
+                                         cui_time(ui));
+    for (int64_t id : sr.unpinned) telim::history::pinnedRemove(g_historyState, id);
+    if (sr.unpinnedAll) {
+        g_historyState.pinnedIds.clear();
+        g_historyState.pinnedTexts.clear();
+        g_historyState.pinnedMessageId = 0;
+        g_historyState.pinnedText.clear();
+    }
+    if (!g_sections.toast.empty()) {
+        cui_toast_ex(ui, g_sections.toast.c_str(), nullptr);
+        g_sections.toast.clear();
+    }
+}
+
 void drawBatch4Overlays(cui_ctx *ui) {
     namespace ss = telim::ui::storystrip;
     runBatch4Debug(ui);
@@ -3785,16 +4217,10 @@ void drawOverlayBoxes(cui_ctx *ui) {
             int64_t chatId = g_schedulePicker.chatId;
             std::string text = g_schedulePicker.text;
             int64_t replyTo = g_schedulePicker.replyToId;
-            if (g_mock) {
-                cui_toast_ex(ui,
-                             "Scheduled sends need a live connection",
-                             nullptr);
-            } else {
-                telim::SendOptions opts;
-                opts.scheduleDate = (int32_t)date;
-                sendTextOrMock(chatId, text, replyTo, opts);
-                cui_toast_ex(ui, "Message scheduled", nullptr);
-            }
+            telim::SendOptions opts;
+            opts.scheduleDate = (int32_t)date;
+            sendTextOrMock(chatId, text, replyTo, opts);
+            cui_toast_ex(ui, "Message scheduled", nullptr);
             // The draft was consumed by the schedule: clear it.
             telim::history::clearDraftForChat(g_session, chatId,
                                               g_historyState);
@@ -3900,6 +4326,20 @@ void drawOverlayBoxes(cui_ctx *ui) {
             g_session.applyMessageIsPinned(g_pinBox.chatId,
                                            g_pinBox.messageId, true);
             if (g_pinBox.chatId == g_selectedChatId) {
+                // Batch 5: the new pin becomes the newest in the bar.
+                if (!g_historyState.pinnedIds.empty()) {
+                    std::vector<int64_t> ids = g_historyState.pinnedIds;
+                    std::vector<std::string> texts = g_historyState.pinnedTexts;
+                    std::string t;
+                    if (const telim::data::Chat *c = g_session.chat(g_pinBox.chatId))
+                        if (const auto *m = telim::history::findMessageInWindow(
+                                *c, g_pinBox.messageId))
+                            t = m->text;
+                    ids.insert(ids.begin(), g_pinBox.messageId);
+                    texts.insert(texts.begin(), t);
+                    g_historyState.pinnedMessageId = g_pinBox.messageId;
+                    telim::history::setPinnedList(g_historyState, ids, texts);
+                }
                 g_historyState.pinnedMessageId = g_pinBox.messageId;
                 if (const telim::data::Chat *c =
                         g_session.chat(g_pinBox.chatId)) {
@@ -3923,7 +4363,9 @@ void drawOverlayBoxes(cui_ctx *ui) {
                                        g_unpinBox.messageId);
             g_session.applyMessageIsPinned(g_unpinBox.chatId,
                                            g_unpinBox.messageId, false);
-            if (g_unpinBox.messageId == g_historyState.pinnedMessageId) {
+            telim::history::pinnedRemove(g_historyState, g_unpinBox.messageId);
+            if (g_unpinBox.messageId == g_historyState.pinnedMessageId &&
+                g_historyState.pinnedIds.empty()) {
                 g_historyState.pinnedMessageId = 0;
                 g_historyState.pinnedText.clear();
             }
@@ -3983,6 +4425,8 @@ void drawOverlayBoxes(cui_ctx *ui) {
                 if (g_unpinAllBox.chatId == g_selectedChatId) {
                     g_historyState.pinnedMessageId = 0;
                     g_historyState.pinnedText.clear();
+                    g_historyState.pinnedIds.clear();
+                    g_historyState.pinnedTexts.clear();
                 }
                 cui_toast_ex(ui, "All messages unpinned (MOCK)", nullptr);
             } else if (g_unpinAllPendingExtra == 0) {
@@ -4406,6 +4850,7 @@ void drawOverlayBoxes(cui_ctx *ui) {
     }
     handleStoriesViewerBatch4(ui);
     drawBatch4Overlays(ui);
+    drawBatch5Overlays(ui);
 }
 
 // ------------------------------------------------------------- Fluid titlebar
@@ -4743,6 +5188,44 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
                           : fluid::fluid_rgb(pal.chat);
     cui_column_begin(ui, &col);
 
+    // Batch 5: the open reply thread / comments replace the chat view
+    // (its own header with Back); switching chats closes it.
+    if (g_sections.thread.open && g_sections.thread.sourceChatId != chat.id)
+        telim::sections::closeThread(g_sections);
+    if (g_sections.thread.open) {
+        telim::sections::Result tr = telim::sections::drawThread(
+            ui, g_sections, g_session, g_api, g_mock, g_fluid.dark);
+        int64_t tchat = g_sections.thread.chatId != 0 ? g_sections.thread.chatId : chat.id;
+        telim::history::HistoryAction &ta = tr.threadAction;
+        ta.openThreadMessageId = 0;
+        ta.openPinnedList = false;
+        ta.unpinBarMessageId = 0;
+        executeBatch5Actions(ui, tchat, ta);
+        if (ta.menuAction != 0 && ta.contextMenuMessageId != 0) {
+            using telim::menu::MenuAction;
+            auto act = static_cast<MenuAction>(ta.menuAction);
+            if (act == MenuAction::kCopy) {
+                for (const auto &m : g_sections.thread.messages)
+                    if (m.id == ta.contextMenuMessageId && !m.text.empty()) {
+                        cui_set_clipboard_text(ui, m.text.c_str());
+                        cui_toast_ex(ui, "Copied", nullptr);
+                    }
+            } else if (act == MenuAction::kRetractVote) {
+                pollVote(ui, tchat, ta.contextMenuMessageId, {});
+            } else if (act == MenuAction::kPollResults) {
+                telim::polls::openVoters(g_pollVoters, tchat, ta.contextMenuMessageId);
+            } else if (act != MenuAction::kReply && act != MenuAction::kSelect) {
+                cui_toast_ex(ui, "Open the message in its chat for this action", nullptr);
+            }
+        }
+        if (ta.openMediaMessageId != 0 || ta.downloadMediaMessageId != 0)
+            cui_toast_ex(ui, "Open the post in the chat to view its media", nullptr);
+        if (!ta.openUrl.empty()) openExternalUrl(ui, ta.openUrl);
+        cui_box_end(ui);  // col
+        cui_box_end(ui);  // stack
+        return;
+    }
+
     // Header (66px): back (single pane), avatar, name/status, actions.
     cui_box hdr{};
     hdr.dir = CUI_ROW;
@@ -4774,6 +5257,14 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
          CUI_FILL);
     cui_box_end(ui);
     cui_button_opts bo{};
+    // Batch 5: scheduled messages entry, shown only when the chat has
+    // scheduled messages (chat.has_scheduled_messages / the loaded list).
+    if (chat.hasScheduledMessages || !g_session.scheduledMessages(chat.id).empty()) {
+        bo.tooltip = "Scheduled messages";
+        if (telim::fluid_assets::icon_button(ui, "clock", CUI_ICON_CLOCK,
+                                             telim::fluid_assets::dark_theme(ui), &bo))
+            telim::sections::openScheduled(g_sections, chat.id, g_session, g_api, g_mock);
+    }
     bo.tooltip = "Search in this chat";
     bo.selected = g_historyState.search.active;
     if (telim::fluid_assets::icon_button(ui, "search", CUI_ICON_SEARCH,
@@ -4859,6 +5350,20 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         cui_menu_item_opts io{};
         if (cui_menu_item_ex(ui, g_fluid.inspectorOpen ? "Close info panel" : "Open info panel", &io))
             toggleInspector();
+        // Batch 5: polls, scheduled and pinned sections.
+        if (telim::composer::availability(telim::history::rightsFor(chat),
+                                          (double)std::time(nullptr)).canType() &&
+            chat.kind != "Saved" && cui_menu_item_ex(ui, "Create poll", &io))
+            telim::polls::openCreate(g_pollCreate, chat.id, 0);
+        if (cui_menu_item_ex(ui, "Scheduled messages", &io))
+            telim::sections::openScheduled(g_sections, chat.id, g_session, g_api, g_mock);
+        if ((g_historyState.pinnedMessageId != 0 || !g_historyState.pinnedIds.empty()) &&
+            cui_menu_item_ex(ui, "Pinned messages", &io)) {
+            telim::history::HistoryAction pa;
+            pa.openPinnedList = true;
+            executeBatch5Actions(ui, chat.id, pa);
+        }
+        cui_menu_separator(ui);
         if (cui_menu_item_ex(ui, "Mark as read", &io)) {
             if (!g_mock && chat.id != 0 && !chat.messages.empty())
                 g_api.viewMessages(chat.id, {chat.messages.back().id}, true);
@@ -4917,6 +5422,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     // so the pinned bar renders in mock mode — the live path fills it
     // from getChatPinnedMessage instead.
     if (g_mock && std::getenv("TELIM_DEBUG_PINNED") &&
+        std::string(std::getenv("TELIM_DEBUG_PINNED")) == "1" &&
         g_historyState.pinnedRequestedForChat != chat.id &&
         !chat.messages.empty()) {
         g_historyState.pinnedRequestedForChat = chat.id;
@@ -4936,6 +5442,11 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         g_historyState.pinnedMessageId = kMockPinnedId;
         g_historyState.pinnedText = "Barcelona weekend · itinerary & tickets";
         g_historyState.pinnedBarDismissed = false;
+        // Batch 5: two pins (the checklist and the itinerary); the bar
+        // starts on the itinerary and cycles.
+        telim::history::setPinnedList(
+            g_historyState, {598, kMockPinnedId},
+            {"[Checklist] Packing list", "Barcelona weekend · itinerary & tickets"});
     }
     g_historyState.connected =
         !g_mock && g_td.authState() == AuthState::Ready;
@@ -4971,6 +5482,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         ui, g_session, chat.id, g_historyState, g_api);
     executeHistoryCoreActions(ui, chat.id, action);
     executeComposerActions(ui, chat, action);
+    executeBatch5Actions(ui, chat.id, action);
     // GIF tab live drive (completion tranche): resolve the GIF search
     // bot once (option -> searchPublicChat), then issue debounced
     // inline queries for the picker search text. Mock mode seeds rows
@@ -6883,6 +7395,17 @@ int main(int argc, char **argv) {
         if (di[0] && !std::isdigit((unsigned char)di[0])) g_debugInspector = di;
     }
     if (const char *ds = std::getenv("TELIM_DEBUG_STORIES")) g_debugStories = ds;
+    // Batch 5 dev hooks (mock): TELIM_DEBUG_POLLS=results|vote|quiz|
+    // explain|checklist|create|quiz-create|checklist-create|
+    // create-error|voters|stop, TELIM_DEBUG_SCHEDULED=1|empty|edit|
+    // delete|reschedule, TELIM_DEBUG_PINNED=list|unpinall|cycle (1 keeps
+    // the old pin-the-first-message hook), TELIM_DEBUG_THREAD=comments|
+    // replies|empty.
+    if (const char *v = std::getenv("TELIM_DEBUG_POLLS")) g_debugPolls = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_SCHEDULED")) g_debugScheduled = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_PINNED"); v && std::string(v) != "1")
+        g_debugPinned = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_THREAD")) g_debugThread = v;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;

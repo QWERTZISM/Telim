@@ -188,6 +188,10 @@ bool canRevoke(const data::Chat &chat, const std::vector<int64_t> &ids);
 // Whether "Copy message link" applies (getMessageLink works for
 // supergroups and channels; private chats and basic groups have none).
 bool canCopyLink(const data::Chat &chat);
+// Batch 5: the thread entry under a message: "Leave a comment" /
+// "1 comment" / "N comments" on channel posts, "1 reply" / "N replies"
+// elsewhere.
+std::string commentsLabel(int replyCount, bool channelPost);
 
 // First unread incoming message when the chat opens (0 = none): the
 // first incoming message after lastReadInbox, or — when TDLib has not

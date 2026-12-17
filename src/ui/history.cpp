@@ -410,6 +410,101 @@ bool applyPinnedMessageResponse(HistoryState &state, int64_t chatId,
     return true;
 }
 
+// ---------------------------------------------------------------- batch 5
+namespace {
+void mirrorPinned(HistoryState &state) {
+    if (state.pinnedIds.empty()) return;
+    if (state.pinnedIndex < 0 || state.pinnedIndex >= (int)state.pinnedIds.size())
+        state.pinnedIndex = 0;
+    state.pinnedMessageId = state.pinnedIds[state.pinnedIndex];
+    state.pinnedText = state.pinnedIndex < (int)state.pinnedTexts.size()
+                           ? state.pinnedTexts[state.pinnedIndex]
+                           : std::string();
+    if (state.pinnedText.empty()) state.pinnedText = "Message";
+}
+}  // namespace
+
+void setPinnedList(HistoryState &state, const std::vector<int64_t> &ids,
+                   const std::vector<std::string> &texts) {
+    int64_t shown = state.pinnedMessageId;
+    state.pinnedIds = ids;
+    state.pinnedTexts = texts;
+    state.pinnedTexts.resize(ids.size());
+    state.pinnedIndex = 0;
+    for (size_t i = 0; i < ids.size(); i++)
+        if (ids[i] == shown) state.pinnedIndex = (int)i;
+    if (ids.empty()) {
+        state.pinnedMessageId = 0;
+        state.pinnedText.clear();
+        return;
+    }
+    mirrorPinned(state);
+}
+
+void pinnedCycleNext(HistoryState &state) {
+    if (state.pinnedIds.size() < 2) return;
+    state.pinnedIndex = (state.pinnedIndex + 1) % (int)state.pinnedIds.size();
+    mirrorPinned(state);
+}
+
+void pinnedRemove(HistoryState &state, int64_t messageId) {
+    for (size_t i = 0; i < state.pinnedIds.size(); i++) {
+        if (state.pinnedIds[i] != messageId) continue;
+        state.pinnedIds.erase(state.pinnedIds.begin() + (long)i);
+        if (i < state.pinnedTexts.size())
+            state.pinnedTexts.erase(state.pinnedTexts.begin() + (long)i);
+        if (state.pinnedIndex > (int)i) state.pinnedIndex--;
+        if (state.pinnedIndex >= (int)state.pinnedIds.size()) state.pinnedIndex = 0;
+        break;
+    }
+    if (state.pinnedIds.empty()) {
+        if (state.pinnedMessageId == messageId) {
+            state.pinnedMessageId = 0;
+            state.pinnedText.clear();
+        }
+        return;
+    }
+    mirrorPinned(state);
+}
+
+std::string pinnedTitle(const HistoryState &state) {
+    int n = (int)state.pinnedIds.size();
+    if (n < 2) return "Pinned message";
+    // Numbered from the oldest pin, as Telegram does.
+    return "Pinned message #" + std::to_string(n - state.pinnedIndex);
+}
+
+bool canPinIn(const data::Chat &chat) {
+    if (chat.kind == "Chat" || chat.kind == "Saved" || chat.kind == "Bot")
+        return true;
+    if (chat.kind == "Secret") return false;
+    bool admin = chat.memberStatus == 2 || chat.memberStatus == 3;
+    if (chat.kind == "Channel") return admin;
+    return admin || chat.canPinMessages;
+}
+
+bool applyPinnedListResponse(HistoryState &state, const Json &frame) {
+    if (state.pinnedListExtra == 0) return false;
+    const Json *extra = frame.find("@extra");
+    if (!extra || extra->asInt() != state.pinnedListExtra) return false;
+    state.pinnedListExtra = 0;
+    if (frame.tdType() != "foundChatMessages" && frame.tdType() != "messages")
+        return true;  // error: keep the single pinned message bar
+    std::vector<int64_t> ids;
+    std::vector<std::string> texts;
+    if (const Json *msgs = frame.find("messages"); msgs && msgs->isArray())
+        for (const Json &m : msgs->arr) {
+            const Json *id = m.find("id");
+            if (!id || id->asInt() == 0) continue;
+            ids.push_back(id->asInt());
+            const Json *content = m.find("content");
+            texts.push_back(content ? messageContentText(*content) : "");
+        }
+    // searchChatMessages returns newest first already; keep that order.
+    if (!ids.empty() || state.pinnedMessageId == 0) setPinnedList(state, ids, texts);
+    return true;
+}
+
 HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                           HistoryState &state, ApiWrap &api) {
     HistoryAction action;
@@ -441,7 +536,26 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         state.pinnedMessageId = 0;
         state.pinnedText.clear();
         state.pinnedBarDismissed = false;
+        // Batch 5: every pin (the bar cycles through them; the list
+        // section shows them all).
+        state.pinnedIds.clear();
+        state.pinnedTexts.clear();
+        state.pinnedIndex = 0;
+        Json req = Json::makeObj();
+        req.set("@type", Json::makeStr("searchChatMessages"));
+        req.set("chat_id", Json::makeInt(chatId));
+        req.set("topic_id", Json());
+        req.set("query", Json::makeStr(""));
+        req.set("sender_id", Json());
+        req.set("from_message_id", Json::makeInt(0));
+        req.set("offset", Json::makeInt(0));
+        req.set("limit", Json::makeInt(100));
+        Json filter = Json::makeObj();
+        filter.set("@type", Json::makeStr("searchMessagesFilterPinned"));
+        req.set("filter", std::move(filter));
+        state.pinnedListExtra = api.client().send(req);
     }
+    state.canPin = canPinIn(*chat);
 
     // Leaving a chat (batch 2): flush its pending cloud draft right
     // away and cancel an outstanding typing action there.
@@ -491,7 +605,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
 
     // Pinned-message strip (Fluid, 53 px): a click jumps to the
     // message (batch 2 jump mechanism), the pin button hides it.
-    drawPinnedStrip(ui, state);
+    drawPinnedStrip(ui, state, &action);
 
     // In-chat search (batch 3, Ctrl+F): a Fluid bar under the header
     // with the query, an optional "from" member filter, a results

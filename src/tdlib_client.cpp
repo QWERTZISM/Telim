@@ -176,9 +176,25 @@ std::string messageContentText(const Json &content) {
     if (t == "messageLocation") return "[Location]";
     if (t == "messageContact") return "[Contact]";
     if (t == "messagePoll") {
+        // The question is a formattedText in current TDLib (a plain
+        // string in older schemas).
         const Json *p = content.find("poll");
-        std::string q = p ? p->find("question") ? p->find("question")->asString() : "" : "";
+        const Json *qv = p ? p->find("question") : nullptr;
+        std::string q;
+        if (qv && qv->isObject()) {
+            const Json *t = qv->find("text");
+            q = t ? t->asString() : "";
+        } else if (qv) {
+            q = qv->asString();
+        }
         return q.empty() ? "[Poll]" : "[Poll] " + q;
+    }
+    if (t == "messageChecklist") {
+        const Json *l = content.find("list");
+        const Json *tv = l ? l->find("title") : nullptr;
+        const Json *tt = tv && tv->isObject() ? tv->find("text") : nullptr;
+        std::string title = tt ? tt->asString() : "";
+        return title.empty() ? "[Checklist]" : "[Checklist] " + title;
     }
     if (t == "messageCall") return "[Call]";
     if (t == "messageChatAddMembers") return "joined the chat";
