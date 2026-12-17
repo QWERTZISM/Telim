@@ -200,6 +200,12 @@ int main() {
         CHECK(telim::dialogs::dialogPreviewText(c) == "Draft: unsent");
         c.typing = true;  // typing wins over the draft
         CHECK(telim::dialogs::dialogPreviewText(c) == "typing…");
+        // Multi-line text folds into one preview line.
+        Chat ml = mkChat(9, "Multi", "Chat", 1);
+        ml.lastText = "Checklist:\n  meet 18:30\r\ngate B\n";
+        CHECK(telim::dialogs::dialogPreviewText(ml) == "Checklist: meet 18:30 gate B");
+        ml.cloudDraftText = "a\nb";
+        CHECK(telim::dialogs::dialogPreviewText(ml) == "Draft: a b");
         Chat plain = mkChat(2, "Bob", "Chat", 1);
         CHECK(telim::dialogs::dialogBadgeCount(plain) == 0);
         CHECK(!telim::dialogs::chatHasUnreadMentions(plain));
