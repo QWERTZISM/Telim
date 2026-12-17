@@ -285,6 +285,20 @@ void Session::upsertChat(const Json &chat) {
     c.canBeDeletedForAllUsers = fieldBool(chat, "can_be_deleted_for_all_users");
     if (const Json *photo = chat.find("photo"))
         c.hasPhoto = photo->isObject() && photo->find("big") != nullptr;
+    if (const Json *perm = chat.find("permissions"))
+        if (perm->isObject())
+            c.canSendBasic = perm->find("can_send_basic_messages")
+                                 ? fieldBool(*perm, "can_send_basic_messages")
+                                 : true;
+    if (const Json *type = chat.find("type")) {
+        c.supergroupId = fieldInt(*type, "supergroup_id");
+        c.basicGroupId = fieldInt(*type, "basic_group_id");
+    }
+    if (const Json *ms = chat.find("message_sender_id"))
+        if (ms->isObject()) {
+            c.sendAsIsChat = ms->tdType() == "messageSenderChat";
+            c.sendAsId = fieldInt(*ms, c.sendAsIsChat ? "chat_id" : "user_id");
+        }
     c.lastReadOutbox = fieldInt(chat, "last_read_outbox_message_id");
     c.lastReadInbox = fieldInt(chat, "last_read_inbox_message_id");
     const Json *lm = chat.find("last_message");
@@ -1830,6 +1844,128 @@ void Session::closeSecretChatLocal(int32_t id) {
             break;
         }
     bus_.publish(Event{EventType::SecretChatUpdated, chatId, id, 0, ""});
+}
+
+}  // namespace telim::data
+
+// ---------------------------------------------------------------- batch 3
+namespace telim::data {
+
+namespace {
+// chatMemberStatus* -> composer::Member value (see ui/composer.h):
+// 0 Unknown, 1 Member, 2 Admin, 3 Creator, 4 Left, 5 Restricted, 6 Banned.
+void applyMemberStatus(Chat &c, const Json &st) {
+    std::string t = st.tdType();
+    c.canPostMessages = false;
+    c.memberCanSendBasic = true;
+    c.restrictedUntil = 0;
+    if (t == "chatMemberStatusCreator") {
+        c.memberStatus = fieldBool(st, "is_member") || !st.find("is_member") ? 3 : 4;
+        c.canPostMessages = true;
+    } else if (t == "chatMemberStatusAdministrator") {
+        c.memberStatus = 2;
+        if (const Json *r = st.find("rights"))
+            c.canPostMessages = fieldBool(*r, "can_post_messages");
+    } else if (t == "chatMemberStatusMember") {
+        c.memberStatus = 1;
+    } else if (t == "chatMemberStatusRestricted") {
+        c.memberStatus = 5;
+        c.restrictedUntil = fieldInt(st, "restricted_until_date");
+        if (const Json *p = st.find("permissions"))
+            c.memberCanSendBasic = fieldBool(*p, "can_send_basic_messages");
+    } else if (t == "chatMemberStatusLeft") {
+        c.memberStatus = 4;
+    } else if (t == "chatMemberStatusBanned") {
+        c.memberStatus = 6;
+    }
+}
+}  // namespace
+
+bool Session::applyChatPermissions(int64_t chatId, const Json &permissions) {
+    Chat *c = findChat(chatId);
+    if (!c || !permissions.isObject()) return false;
+    c->canSendBasic = fieldBool(permissions, "can_send_basic_messages");
+    return true;
+}
+
+bool Session::applyChatMessageSender(int64_t chatId, const Json &sender) {
+    Chat *c = findChat(chatId);
+    if (!c) return false;
+    if (!sender.isObject()) {
+        c->sendAsId = 0;
+        c->sendAsIsChat = false;
+        return true;
+    }
+    c->sendAsIsChat = sender.tdType() == "messageSenderChat";
+    c->sendAsId = fieldInt(sender, c->sendAsIsChat ? "chat_id" : "user_id");
+    return true;
+}
+
+bool Session::applySupergroup(const Json &sg) {
+    int64_t id = fieldInt(sg, "id");
+    const Json *st = sg.find("status");
+    if (id == 0 || !st) return false;
+    bool any = false;
+    for (Chat &c : chats_)
+        if (c.supergroupId == id) {
+            applyMemberStatus(c, *st);
+            any = true;
+        }
+    return any;
+}
+
+bool Session::applyBasicGroup(const Json &bg) {
+    int64_t id = fieldInt(bg, "id");
+    const Json *st = bg.find("status");
+    if (id == 0 || !st) return false;
+    bool any = false;
+    for (Chat &c : chats_)
+        if (c.basicGroupId == id) {
+            applyMemberStatus(c, *st);
+            any = true;
+        }
+    return any;
+}
+
+bool Session::applySupergroupFullInfo(int64_t supergroupId, const Json &info) {
+    bool any = false;
+    double now = (double)std::chrono::system_clock::to_time_t(
+        std::chrono::system_clock::now());
+    for (Chat &c : chats_)
+        if (c.supergroupId == supergroupId && supergroupId != 0) {
+            c.slowModeDelay = (int)fieldInt(info, "slow_mode_delay");
+            double left = 0;
+            if (const Json *e = info.find("slow_mode_delay_expires_in"))
+                left = e->isInt ? (double)e->integer : e->number;
+            c.slowModeExpiresAt = left > 0 ? now + left : 0;
+            any = true;
+        }
+    return any;
+}
+
+bool Session::applyChatMessageSenders(int64_t chatId, const Json &senders) {
+    Chat *c = findChat(chatId);
+    if (!c) return false;
+    c->sendAsOptions.clear();
+    const Json *arr = senders.find("senders");
+    if (!arr || !arr->isArray()) return true;
+    for (const Json &cs : arr->arr) {
+        const Json *s = cs.find("sender");
+        if (!s) continue;
+        Chat::SendAs opt;
+        opt.isChat = s->tdType() == "messageSenderChat";
+        opt.id = fieldInt(*s, opt.isChat ? "chat_id" : "user_id");
+        opt.needsPremium = fieldBool(cs, "needs_premium");
+        if (opt.isChat) {
+            if (const Chat *sc = chat(opt.id)) opt.name = sc->title;
+        } else {
+            for (const Peer &p : peers())
+                if (p.id == opt.id) opt.name = p.name;
+        }
+        if (opt.name.empty()) opt.name = opt.isChat ? "Channel" : "You";
+        c->sendAsOptions.push_back(opt);
+    }
+    return true;
 }
 
 }  // namespace telim::data

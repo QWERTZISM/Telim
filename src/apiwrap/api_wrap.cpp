@@ -827,6 +827,120 @@ int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
     return trackSend(req, echo.sendingId);
 }
 
+int64_t ApiWrap::sendFormattedText(int64_t chatId, const std::string &plain,
+                                   const Json &formatted,
+                                   const SendOptions &opts) {
+    data::Session::LocalEcho echo =
+        session_.insertLocalMessage(chatId, plain, "Text");
+    if (echo.tempId == 0) return 0;
+    Json preview = obj("linkPreviewOptions");
+    preview.set("is_disabled", Json::makeBool(true));
+    preview.set("url", Json::makeStr(""));
+    preview.set("force_small_media", Json::makeBool(false));
+    preview.set("force_large_media", Json::makeBool(false));
+    preview.set("show_above_text", Json::makeBool(false));
+    Json content = obj("inputMessageText");
+    content.set("text", formatted);
+    content.set("link_preview_options", std::move(preview));
+    content.set("clear_draft", Json::makeBool(opts.clearDraft));
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageTopic(0));
+    req.set("reply_to", inputReplyTo(opts.replyToMessageId));
+    req.set("options", sendOptions(opts, echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
+}
+
+static std::string base64Of(const std::vector<uint8_t> &in) {
+    static const char *t =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t i = 0;
+    for (; i + 2 < in.size(); i += 3) {
+        uint32_t v = (uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8 | in[i + 2];
+        out += t[(v >> 18) & 63]; out += t[(v >> 12) & 63];
+        out += t[(v >> 6) & 63]; out += t[v & 63];
+    }
+    if (i + 1 == in.size()) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        out += t[(v >> 18) & 63]; out += t[(v >> 12) & 63]; out += "==";
+    } else if (i + 2 == in.size()) {
+        uint32_t v = (uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8;
+        out += t[(v >> 18) & 63]; out += t[(v >> 12) & 63];
+        out += t[(v >> 6) & 63]; out += '=';
+    }
+    return out;
+}
+
+int64_t ApiWrap::sendVoiceNote(int64_t chatId, const std::string &path,
+                               int durationSeconds,
+                               const std::vector<uint8_t> &packedWaveform,
+                               const SendOptions &opts) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return 0;
+    data::Session::LocalEcho echo =
+        session_.insertLocalMessage(chatId, "[Voice message]", "Voice");
+    if (echo.tempId == 0) return 0;
+    Json file = obj("inputFileLocal");
+    file.set("path", Json::makeStr(path));
+    Json content = obj("inputMessageVoiceNote");
+    content.set("voice_note", std::move(file));
+    content.set("duration", Json::makeInt(durationSeconds));
+    content.set("waveform", Json::makeStr(base64Of(packedWaveform)));
+    content.set("caption", formattedText(""));
+    content.set("self_destruct_type", Json());
+    Json req = obj("sendMessage");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageTopic(0));
+    req.set("reply_to", inputReplyTo(opts.replyToMessageId));
+    req.set("options", sendOptions(opts, echo.sendingId));
+    req.set("reply_markup", Json());
+    req.set("input_message_content", std::move(content));
+    return trackSend(req, echo.sendingId);
+}
+
+int64_t ApiWrap::getChatAvailableMessageSenders(int64_t chatId) {
+    Json req = obj("getChatAvailableMessageSenders");
+    req.set("chat_id", Json::makeInt(chatId));
+    int64_t extra = td_.send(req);
+    pending_[extra] = "senders:" + std::to_string(chatId);
+    return extra;
+}
+
+int64_t ApiWrap::setChatMessageSender(int64_t chatId, int64_t senderId,
+                                      bool senderIsChat) {
+    Json sender = obj(senderIsChat ? "messageSenderChat" : "messageSenderUser");
+    sender.set(senderIsChat ? "chat_id" : "user_id", Json::makeInt(senderId));
+    Json req = obj("setChatMessageSender");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("message_sender_id", std::move(sender));
+    return td_.send(req);
+}
+
+int64_t ApiWrap::searchChatMessagesFrom(int64_t chatId,
+                                        const std::string &query,
+                                        int64_t senderUserId,
+                                        int64_t fromMessageId, int limit) {
+    Json req = obj("searchChatMessages");
+    req.set("chat_id", Json::makeInt(chatId));
+    req.set("topic_id", messageTopic(0));
+    req.set("query", Json::makeStr(query));
+    if (senderUserId != 0) {
+        Json sender = obj("messageSenderUser");
+        sender.set("user_id", Json::makeInt(senderUserId));
+        req.set("sender_id", std::move(sender));
+    } else {
+        req.set("sender_id", Json());
+    }
+    req.set("from_message_id", Json::makeInt(fromMessageId));
+    req.set("offset", Json::makeInt(0));
+    req.set("limit", Json::makeInt(limit));
+    req.set("filter", obj("searchMessagesFilterEmpty"));
+    return td_.send(req);
+}
+
 int64_t ApiWrap::sendFile(int64_t chatId, const std::string &path,
                           const std::string &caption, bool isPhoto,
                           const SendOptions &opts) {
@@ -1480,6 +1594,30 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             // progress map + matching loaded messages) and on to the
             // streaming loader via the FileUpdated event.
             session_.applyFileUpdate(u);
+        } else if (t == "updateChatPermissions") {
+            if (const Json *p = u.find("permissions"))
+                session_.applyChatPermissions(fieldInt(u, "chat_id"), *p);
+        } else if (t == "updateChatMessageSender") {
+            const Json *ms = u.find("message_sender_id");
+            session_.applyChatMessageSender(fieldInt(u, "chat_id"),
+                                            ms ? *ms : Json());
+        } else if (t == "updateSupergroup") {
+            if (const Json *sg = u.find("supergroup"))
+                session_.applySupergroup(*sg);
+        } else if (t == "updateBasicGroup") {
+            if (const Json *bg = u.find("basic_group"))
+                session_.applyBasicGroup(*bg);
+        } else if (t == "updateSupergroupFullInfo") {
+            if (const Json *fi = u.find("supergroup_full_info"))
+                session_.applySupergroupFullInfo(fieldInt(u, "supergroup_id"),
+                                                 *fi);
+        } else if (t == "chatMessageSenders") {
+            auto it = pending_.find(ex);
+            if (it != pending_.end() && it->second.rfind("senders:", 0) == 0) {
+                int64_t chatId = std::stoll(it->second.substr(8));
+                pending_.erase(it);
+                session_.applyChatMessageSenders(chatId, u);
+            }
         } else if (t == "foundChatMessages") {
             auto it = pending_.find(ex);
             if (it != pending_.end() &&

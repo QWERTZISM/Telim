@@ -171,10 +171,70 @@ int64_t requestChatSearch(ApiWrap &api, ChatSearchState &state,
     std::string query = state.query;
     if (query.empty() || chatId == 0) return 0;
     state.lastRequestedQuery = query;
-    int64_t extra = api.searchChatMessages(chatId, query,
-                                           "searchMessagesFilterEmpty", 0, 50);
+    state.lastRequestedFrom = state.fromUserId;
+    state.pendingIsMore = false;
+    int64_t extra = state.fromUserId != 0
+        ? api.searchChatMessagesFrom(chatId, query, state.fromUserId, 0, 50)
+        : api.searchChatMessages(chatId, query, "searchMessagesFilterEmpty",
+                                 0, 50);
     state.pendingExtra = extra;
     return extra;
+}
+
+int64_t requestChatSearchMore(ApiWrap &api, ChatSearchState &state,
+                              int64_t chatId) {
+    if (state.nextFromMessageId == 0 || state.pendingExtra != 0 ||
+        state.query[0] == '\0')
+        return 0;
+    int64_t extra = api.searchChatMessagesFrom(
+        chatId, state.query, state.fromUserId, state.nextFromMessageId, 50);
+    state.pendingExtra = extra;
+    state.pendingIsMore = true;
+    return extra;
+}
+
+int searchOlder(ChatSearchState &state, bool *needMore) {
+    if (needMore) *needMore = false;
+    if (state.results.empty()) {
+        state.selected = -1;
+        return -1;
+    }
+    if (state.selected + 1 < (int)state.results.size()) {
+        state.selected++;
+    } else if (needMore && state.nextFromMessageId != 0) {
+        *needMore = true;
+    }
+    return state.selected;
+}
+
+int searchNewer(ChatSearchState &state) {
+    if (state.results.empty()) {
+        state.selected = -1;
+        return -1;
+    }
+    if (state.selected > 0) state.selected--;
+    return state.selected;
+}
+
+std::string searchCounterLabel(const ChatSearchState &state) {
+    if (state.results.empty() || state.selected < 0) return "";
+    int total = (int)state.results.size();
+    if (state.totalCount > total) total = state.totalCount;
+    return std::to_string(state.selected + 1) + " of " + std::to_string(total);
+}
+
+std::vector<ChatSearchMatch> searchInWindowFrom(const data::Chat &chat,
+                                                const std::string &query,
+                                                int64_t fromUserId) {
+    std::vector<ChatSearchMatch> out;
+    if (query.empty()) return out;
+    for (auto it = chat.messages.rbegin(); it != chat.messages.rend(); ++it) {
+        if (fromUserId != 0 && it->senderId != fromUserId) continue;
+        std::vector<ChatSearchMatch> hits =
+            searchMessageText(it->id, messageTextOf(*it), query);
+        out.insert(out.end(), hits.begin(), hits.end());
+    }
+    return out;
 }
 
 bool applyChatSearchResponse(ChatSearchState &state,
@@ -195,8 +255,10 @@ bool applyChatSearchResponse(ChatSearchState &state,
     (void)session;
     // The user may have typed a new query while this request was in
     // flight: only apply results for the query that is still current.
-    if (state.lastRequestedQuery != state.query) {
+    if (state.lastRequestedQuery != state.query ||
+        state.lastRequestedFrom != state.fromUserId) {
         state.pendingExtra = 0;
+        state.pendingIsMore = false;
         return true;
     }
     std::vector<ChatSearchMatch> results;
@@ -230,8 +292,23 @@ bool applyChatSearchResponse(ChatSearchState &state,
             results.insert(results.end(), hits.begin(), hits.end());
         }
     }
-    state.results = std::move(results);
-    state.selected = state.results.empty() ? -1 : 0;
+    if (const Json *tc = frame.find("total_count"))
+        state.totalCount = (int)tc->asInt(-1);
+    state.nextFromMessageId = 0;
+    if (const Json *nf = frame.find("next_from_message_id"))
+        state.nextFromMessageId = nf->asInt();
+    if (state.pendingIsMore) {
+        // A further page: append and step onto its first result.
+        int before = (int)state.results.size();
+        state.results.insert(state.results.end(), results.begin(),
+                             results.end());
+        if ((int)state.results.size() > before && state.selected == before - 1)
+            state.selected = before;
+    } else {
+        state.results = std::move(results);
+        state.selected = state.results.empty() ? -1 : 0;
+    }
+    state.pendingIsMore = false;
     state.live = true;
     state.pendingExtra = 0;
     return true;

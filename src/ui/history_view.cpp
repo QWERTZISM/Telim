@@ -1292,6 +1292,10 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
             float tw = M.width(label, CUI_FONT_MEDIUM, 12);
             float pw = tw + 20;
             float px = kSidePad + gutter + (contentW - pw) * 0.5f;
+            // Batch 3: the sticky pill gets its own band on the chat
+            // background, so it never sits on top of a bubble — the
+            // bubble scrolls under the band instead.
+            addRect(cache.frame, cui_rect{0, 0, W, 38}, CUI_CORNERS(0), pal.chat);
             addRect(cache.frame, cui_rect{px, 8, pw, 24}, CUI_CORNERS(12),
                     dark ? withAlpha(pal.field, 0.95f) : withAlpha(pal.surface, 0.95f),
                     dark ? cui_color{} : pal.line, dark ? 0 : 1);
@@ -1460,9 +1464,9 @@ void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
     if (p->pinTex)
         cui_draw_image(ui, p->pinTex,
                        cui_rect{pin.x + 11, pin.y + 11, 18, 18},
-                       cui_rect{0, 0, 1, 1}, CUI_CORNERS(0), rgb(fp.secondary));
+                       cui_rect{0, 0, 1, 1}, CUI_CORNERS(0), rgb(fp.muted));
     else
-        cui_draw_icon(ui, CUI_ICON_MAP_PIN, pin, 18, rgb(fp.secondary));
+        cui_draw_icon(ui, CUI_ICON_MAP_PIN, pin, 18, rgb(fp.muted));
 }
 }  // namespace
 
