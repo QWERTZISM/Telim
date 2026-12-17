@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Chat-list batch 1](#chat-list-batch-1--chat-list-actions--fluid-list-styling-16-dec-2026)
-  — the latest tranche
+- [Stories + inspector batch 4](#stories--inspector-batch-4--stories-strip-inspector-formatted-bubbles-18-dec-2026)
+  — the latest tranche; batches 3, 2 and 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -54,6 +54,130 @@ specific screen at startup for screenshots, e.g.
 `TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Stories + inspector batch 4 — stories strip, inspector, formatted bubbles (18 Dec 2026)
+
+Branch `feature/stories-inspector`, cut from `main` at `c4b02fe` (after
+PR #9). Implements roadmap batch 4 from the 16 Dec gap audit.
+
+**Stories strip (`src/ui/stories_strip.*`):** the Fluid "Stories" row
+between the chat search and the tabs: a dashed "Your story" create tile
+(or your own ring once you have active stories), then one 49 px circle
+per chat with active stories, chats with unseen stories first. Rings: accent ring for
+unseen, neutral ring for seen, a segmented ring when a chat has several
+stories (each segment seen or unseen). A click opens the viewer at the
+first unseen story; viewing marks it read (`openStory` live, local read
+state always). Right click hides / unhides a chat's stories
+(`setChatActiveStoriesList`). "View all" lists every chat with stories,
+the hidden ones under "Hidden stories", and links to your archive.
+Live, the strip is driven by `loadActiveStories` →
+`updateChatActiveStories` (main and hidden lists) and
+`updateStoryDeleted`, both now handled in `ApiWrap` /
+`Session::applyActiveStories` / `removeStory`.
+
+**Own stories:** the create tile opens the "New story" form (photo or
+video path with a file browser, caption, Everyone / My contacts / Close
+friends, keep for 6 / 12 / 24 / 48 h — non-24 h periods marked as
+Premium and disabled without it — post to profile, protect content) and
+sends `postStory`. Your own story in the viewer swaps reactions / reply
+for a management row: Viewers (`getChatStoryInteractions`, view and
+reaction counts), Pin to / Unpin from profile
+(`toggleStoryIsPostedToChatPage`), Archive (`getChatArchivedStories`
+sheet) and Delete (confirmation, then `deleteStory`).
+
+**Inspector (`src/ui/inspector.*`, right panel in
+`src/ui/fluid/screens.cpp`):** quick tiles (Mute with the duration
+selector, Add when the viewer may invite, Search opening batch 3's
+Ctrl+F bar scoped to the chat); up to five inline members, owner and
+admins first, with role badges and "View all"; a members dialog with
+search, All / Admins (`searchChatMembers`, `getChatAdministrators`) and
+a per-member menu that shows only what the viewer's rights allow —
+Remove (`banChatMember`, confirmation), Promote / Demote
+(`setChatMemberStatus`); Add members (contact search,
+`addChatMembers`, plus `createChatInviteLink` with copy); shared media
+"View all" as a dialog with the Media / Files / Links / Voice tabs; and
+the dangerous actions at the bottom (Leave group / channel, Delete chat,
+Block user / bot via `setMessageSenderBlockList`, Report via
+`reportChat`), each behind a confirmation and hidden when not allowed.
+
+**Formatted bubbles (`src/ui/rich_text.*`, drawn in
+`src/ui/history_view.cpp`):** message text now renders its TDLib
+entities: bold (Inter Medium), italic, underline, strikethrough,
+spoilers (covered until clicked), inline code and pre blocks in
+monospace on a tinted box, links in the link ink (Url / TextUrl / Email
+open in the browser), mentions, hashtags, cashtags, bot commands and
+phone numbers in the link ink. Offsets are UTF-16 code units, wrapped
+greedily into runs per line. Mock echoes of formatted sends keep their
+entities.
+
+**Fixed while verifying (this run):**
+
+- Chat-list preview: a multi-line last message (or draft) drew every
+  line in the row and spilled over the next chat. `dialogPreviewText`
+  now folds line breaks into single spaces (new checks in
+  `test_dialogs_history`).
+- `TELIM_DEBUG_STORIES=viewers|delete` opened the sheet in the same
+  frame as the story viewer, so the viewer took the higher modal layer
+  and hid it. The hook now opens the sheet two frames later, as a real
+  button press does (the interactive path was not affected).
+
+**Mock:** stories in every ring state (Bob unseen, Dave three stories
+with the first seen, Carol seen, Telegram News two seen, Music Channel
+hidden); Weekend Club has eight members and the viewer owns it, so the
+member actions are reachable. Dev hooks (mock only):
+`TELIM_DEBUG_STORIES=viewer | own | viewers | delete | post | posted |
+all | archive`, `TELIM_DEBUG_INSPECTOR=members | admins | kick | promote
+| media | actions | add | block | leave`, `TELIM_DEBUG_ENTITIES=1`
+(formatted bubbles in Weekend Club).
+
+**Tests:** `tests/test_stories_inspector.cpp` (CTest
+`stories_inspector`, 202 checks): ring state and segment arcs, strip
+order, hide / unhide, read and delete updates, the post form → draft
+mapping and the request shapes (`postStory`, `deleteStory`,
+`toggleStoryIsPostedToChatPage`, `getChatStoryInteractions`,
+`getChatArchivedStories`, `openStory`, `setChatActiveStoriesList`),
+response routing by `@extra`, the inspector (viewer role, member
+ordering and per-member rights, add / invite / block / kick / promote
+requests, dangerous actions and quick tiles per chat kind), and the
+rich-text layout (UTF-16 offsets with emoji, overlapping entities,
+clamping, wrapping, hard breaks, pre blocks, composer markup round
+trip). One expectation in the new suite was wrong
+in the first draft and corrected before this run. Six existing test
+targets now also compile `rich_text.cpp` (they link `history_view.cpp`).
+All 47 CTest suites pass (46 + `stories_inspector`).
+
+**Screenshots** (`shots/batch4/` in the build dir, not committed): light
+and dark at 1440×900 and 1024×768, the viewer, own story with viewers
+and delete, post form, View all (dark), archive, members, remove
+member, add members, block, shared media View all, dangerous actions
+(light and dark), formatted bubbles (light 1440, dark 1024). Compared
+with `fluid-light.png` / `fluid-dark.png`: strip, inspector header,
+tiles and media grid match the layout; inline member rows are boxed
+cards where the render uses plain rows.
+
+**Known limits:**
+
+- **Live TDLib is untested:** TDLib is not built in the development
+  sandbox and the sandbox cannot reach Telegram. `loadActiveStories` /
+  `updateChatActiveStories`, `postStory` upload, viewers, archive,
+  member search / administrators, kick, promote, add, invite links,
+  block and `reportChat` are covered by request-shape unit tests and
+  mock mode only.
+- **Italic needs a system font:** CUI ships Inter Regular and Medium
+  only. Italic uses the first oblique sans found (Inter Italic, Noto
+  Sans Italic, DejaVu Sans Oblique, Liberation Sans Italic); without one
+  italic text is drawn upright in the secondary ink.
+- **Captions do not carry entities yet:** photo / video / document
+  captions still render as plain text; only message text is formatted.
+- Mentions, hashtags, cashtags, bot commands and phone numbers are
+  coloured but not clickable yet.
+- Reply quotes show a multi-line original with a wide gap where the
+  line break was.
+- Story reaction buttons are emoji and draw empty without a colour-emoji
+  font (see batch 3).
+- Viewers show counts and names; per-viewer reactions are not drawn.
+- Story posting takes a local path (file browser or typed); no camera,
+  stickers, areas or music.
 
 ## Composer batch 3 — Fluid composer + in-chat search (17 Dec 2026)
 

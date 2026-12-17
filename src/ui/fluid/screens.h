@@ -59,6 +59,25 @@ struct FluidInspectorData {
         cui_texture thumb = 0; // cached thumbnail texture (0 = none)
     };
     const std::vector<SharedMediaEntry> *sharedMedia = nullptr;
+
+    // ---- batch 4: Fluid inspector completeness.
+    // Quick-action tiles (Fluid: Mute / Add / Search; Call replaces Add
+    // in private chats): 0 Mute, 1 Add, 2 Call, 3 Search, in order.
+    std::vector<int> tiles;
+    int clickedTile = -1;
+    // Role badge text per inline member (parallel to *inlineMembers).
+    std::vector<std::string> memberBadges;
+    bool clickedViewAllMembers = false;
+    int64_t clickedMemberUserId = 0;
+    bool clickedViewAllMedia = false;
+    // Dangerous actions at the bottom (labels in order); the caller maps
+    // the clicked index back to its action.
+    std::vector<std::string> dangerLabels;
+    std::vector<std::string> dangerIcons;  // Fluid pack ids, parallel
+    int clickedDanger = -1;
+    // Height of the panel's scroll area; 0 = fill the column (docked).
+    // The overlay popover sizes to content, so it passes a height.
+    float scrollHeight = 0;
     bool sharedMediaLoading = false;  // request in flight, no data yet
     std::string sharedMediaError;     // loaded-with-error ("" = none)
     int64_t clickedSharedMediaId = 0;  // set by the draw on click

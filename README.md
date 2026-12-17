@@ -55,6 +55,8 @@ an overlay panel and then a single pane on smaller windows.
 **Conversations**
 - Message history with date dividers, sender grouping, reply quotes,
   forwarded headers and edit marks
+- Formatted messages: bold, italic, underline, strikethrough, spoilers
+  (tap to reveal), inline code and code blocks, and clickable links
 - Smooth history that keeps your reading position while older messages
   load, with an "Unread messages" marker when you open a chat
 - Jump to any message from the pinned bar, reply quotes, search or the
@@ -87,14 +89,24 @@ an overlay panel and then a single pane on smaller windows.
 - Video player with seeking, speed and volume; progressive streaming
 - Audio and voice-message player with playlist controls and MPRIS
   (desktop media keys)
+- Stories row in the chat list with seen / unseen rings, View all, and
+  hiding a chat's stories
 - Stories viewer with reactions and replies
+- Post your own stories (photo or video, caption, audience, duration,
+  post to profile, protect content); see who viewed them, pin them to
+  your profile, browse your archive and delete them
 - Photo editor: crop, rotate, flip, enhance, draw, shapes, text,
   stickers, undo/redo
 - Text recognition in photos when [Tesseract](https://github.com/tesseract-ocr/tesseract)
   is installed (optional)
 
 **Profiles and settings**
-- Info panel with members, shared media, files, links and voice messages
+- Info panel with quick Mute, Add and Search, members, shared media,
+  files, links and voice messages
+- Group members: search, admins list, add members, invite links, and
+  remove, promote or demote members where your rights allow
+- Leave, delete, block and report from the info panel, each with a
+  confirmation
 - Channel and message statistics, including revenue
 - Account settings: name, bio, usernames, profile photo, birthday
 - Privacy and security: privacy rules, blocked users, active sessions,

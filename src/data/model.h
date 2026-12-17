@@ -152,6 +152,22 @@ struct Peer {
     int64_t accentColorId = 0;
 };
 
+// One formatting entity of a message text (td_api.tl `textEntity`):
+// offset/length in UTF-16 code units, type is the textEntityType*
+// name ("textEntityTypeBold"), url for textEntityTypeTextUrl, language
+// for textEntityTypePreCode. Batch 4: bubbles render these
+// (ui/rich_text.h).
+struct TextEntity {
+    int offset = 0;
+    int length = 0;
+    std::string type;
+    std::string url;
+    std::string language;
+};
+
+// Entities of a td_api `formattedText` (its "entities" array).
+std::vector<TextEntity> parseTextEntities(const Json &formattedText);
+
 // One message in a chat's window. `id` is the server id once confirmed;
 // while sending it is a negative temporary id. `sendingId` is the
 // app-chosen random int32 passed to TDLib in messageSendOptions.
@@ -162,6 +178,8 @@ struct Message {
     int64_t senderId = 0;
     bool mine = false;
     std::string text;
+    // Formatting of `text` (messageText only; empty = plain). Batch 4.
+    std::vector<TextEntity> entities;
     std::string kind;  // "Text" | "Photo" | "Document" | "Voice" | …
     int64_t date = 0;  // unix seconds
     enum class Status { Sending, Sent, Read, Failed } status = Status::Sent;
@@ -307,6 +325,12 @@ struct Chat {
     enum class Mute { Unknown, Unmuted, Muted } mute = Mute::Unknown;
     int64_t muteUntil = 0;  // unix seconds; 0 = forever while Muted
     bool storiesMuted = false;  // stories have their own mute flag
+    // Batch 4: chatActiveStories.list (storyListArchive = the user hid
+    // this chat's stories from the main strip), .order (strip order,
+    // 0 = no active stories) and .max_read_story_id (read state).
+    bool storiesHidden = false;
+    int64_t storiesOrder = 0;
+    int32_t maxReadStoryId = 0;
     std::string cloudDraftText;  // rendered cloud-draft preview text
     // Batch 3 — composer rights (who may write here). From the TDLib
     // `chat` (permissions, message_sender_id, type ids), updateSupergroup
@@ -448,6 +472,10 @@ struct Story {
     int64_t size = 0;
     int width = 0, height = 0;
     int duration = 0;  // seconds (video stories)
+    // Batch 4: story.is_posted_to_chat_page (shown on the profile after
+    // it expires) and whether the viewer may manage it (own story).
+    bool isPostedToChatPage = false;
+    bool canBeDeleted = false;
 };
 
 struct StealthMode {
@@ -816,6 +844,15 @@ public:
     // media fields above and publishes StoryUpdated.
     void applyStory(int64_t chatId, const Json &storyObj);
     const Story *story(int64_t chatId, int32_t storyId) const;
+    // Batch 4: local mutations mirrored from the server echo (live) or
+    // applied directly (mock): read up to an id, drop a deleted story,
+    // hide/unhide a chat's stories, add an own posted story.
+    void markStoriesRead(int64_t chatId, int32_t upToStoryId);
+    void removeStory(int64_t chatId, int32_t storyId);
+    void setStoriesHidden(int64_t chatId, bool hidden);
+    void addLocalStory(const Story &s);
+    // Chats with active stories (any list), for the stories strip.
+    std::vector<int64_t> chatsWithStories() const;
     // All active stories known for a chat (chronological). P2 media
     // tranche: the stories viewer builds its list from this.
     std::vector<Story> storiesForChat(int64_t chatId) const;

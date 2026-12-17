@@ -39,6 +39,8 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <spawn.h>
+#include <unistd.h>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -94,6 +96,10 @@
 #include "ui/settings.h"
 #include "ui/shell.h"
 #include "ui/stories.h"
+#include "ui/rich_text.h"
+#include "ui/history_view.h"
+#include "ui/stories_strip.h"
+#include "ui/inspector.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
@@ -457,6 +463,39 @@ void seedMockHistoryCore() {
         r.status = Message::Status::Sent;
         all.push_back(r);
     }
+    // Batch 4 (TELIM_DEBUG_ENTITIES=1): formatted bubbles, incoming
+    // and outgoing, built through the composer's markup parser so the
+    // entities are exactly what a send would carry.
+    if (const char *de = std::getenv("TELIM_DEBUG_ENTITIES"); de && *de) {
+        auto formatted = [&](int64_t id, int64_t sender, const char *markup,
+                             int minute) {
+            telim::composer::FormattedText ft =
+                telim::composer::parseMarkup(markup);
+            Message m = msg(id, sender, ft.text, mockDate(0, 10, minute));
+            for (const telim::composer::Entity &e : ft.entities) {
+                telim::data::TextEntity te;
+                te.offset = e.offset;
+                te.length = e.length;
+                te.type = e.type;
+                te.url = e.url;
+                te.language = e.language;
+                m.entities.push_back(te);
+            }
+            if (sender == 0) m.status = Message::Status::Read;
+            return m;
+        };
+        all.push_back(formatted(
+            909, 101,
+            "Plan: **bold**, __italic__, ++underline++, ~~strike~~ and a "
+            "||hidden spoiler||. Run `make -j3` first, details on "
+            "[telegram.org](https://telegram.org).",
+            47));
+        all.push_back(formatted(
+            910, 0,
+            "**Checklist** for __Friday__:\n```\nmeet 18:30\ngate B\n```\n"
+            "~~bring snacks~~ ++bring tickets++ ||surprise||",
+            48));
+    }
     g_mockArchive[kMockWeekendClub] = all;
     // The Session window starts with the newest page only.
     std::vector<Message> window(all.end() - 40, all.end());
@@ -470,6 +509,83 @@ void seedMockHistoryCore() {
     for (Message &m : window) g_session.addMessage(kMockWeekendClub, m);
     if (telim::data::Chat *wc = g_session.chat(kMockWeekendClub))
         wc->lastMessageId = all.back().id;
+}
+
+// Batch 4 mock data: stories for the strip in every ring state, and
+// the Weekend Club member list (the viewer owns the group, so the
+// member actions are reachable). Mock mode only.
+constexpr int64_t kMockSelfChat = -1;  // "Your story" posts here in mock
+void seedMockBatch4() {
+    std::string F = g_fixturesDir.empty() ? std::string() : g_fixturesDir + "/";
+    int64_t base = mockDate(0, 9, 0);
+    auto story = [&](int64_t chatId, int32_t id, int minutes, bool read,
+                     const char *kind, const char *file, const char *caption) {
+        telim::data::Story s;
+        s.chatId = chatId;
+        s.id = id;
+        s.date = base + minutes * 60;
+        s.expiresAt = s.date + 86400;
+        s.isRead = read;
+        s.mediaKind = kind;
+        s.caption = caption;
+        if (!F.empty() && file[0]) {
+            s.localPath = F + file;
+            s.isLocal = std::filesystem::exists(s.localPath);
+        }
+        s.width = 640;
+        s.height = 480;
+        g_session.addLocalStory(s);
+    };
+    // Bob: one unseen story (full gradient ring).
+    story(-5, 11, 40, false, "Photo", "photo2.jpg", "Morning ride");
+    // Dave: three stories, the first seen (segmented, mixed).
+    story(-10, 21, 10, true, "Photo", "photo.png", "Packing");
+    story(-10, 22, 50, false, "Photo", "photo2.jpg", "Airport");
+    story(-10, 23, 70, false, "Photo", "photo.png", "Landed");
+    // Carol: one story, already seen (neutral ring).
+    story(-8, 31, 20, true, "Photo", "photo2.jpg", "Coffee");
+    // Telegram News: two stories, both seen (segmented, neutral).
+    story(-4, 41, 5, true, "Photo", "photo.png", "Update 12.3");
+    story(-4, 42, 25, true, "Photo", "photo2.jpg", "Stories tips");
+    // Music Channel: hidden from the strip (View all > Hidden).
+    story(-9, 51, 30, false, "Photo", "photo.png", "New release");
+    g_session.setStoriesHidden(-9, true);
+    // Own stories only for TELIM_DEBUG_STORIES=own|viewers (otherwise
+    // "Your story" is the dashed create tile, as in the Fluid render).
+    if (const char *ds = std::getenv("TELIM_DEBUG_STORIES")) {
+        std::string v = ds;
+        if (v == "own" || v == "viewers" || v == "delete") {
+            story(kMockSelfChat, 61, 15, true, "Photo", "photo.png", "My first story");
+            story(kMockSelfChat, 62, 60, true, "Photo", "photo2.jpg", "");
+        }
+    }
+    // Weekend Club members (the viewer is the owner: memberStatus 3).
+    auto member = [](int64_t id, const char *name, const char *status,
+                     telim::data::Member::Role role, const char *rank) {
+        telim::data::Member m;
+        m.userId = id;
+        m.name = name;
+        m.status = status;
+        m.role = role;
+        m.customRank = rank;
+        return m;
+    };
+    using R = telim::data::Member::Role;
+    g_session.setMembers(
+        kMockWeekendClub,
+        {member(100, "You", "online", R::Owner, ""),
+         member(101, "Alex Morgan", "online", R::Admin, ""),
+         member(102, "Maya Patel", "online", R::Member, ""),
+         member(103, "Emma Wilson", "last seen 8 min ago", R::Member, ""),
+         member(104, "Oliver James", "online", R::Member, ""),
+         member(107, "Ruby Chen", "last seen recently", R::Member, ""),
+         member(108, "Noah Silva", "last seen yesterday", R::Member, ""),
+         member(109, "Liam Brooks", "last seen 2 hours ago", R::Admin, "Organiser")},
+        8);
+    if (telim::data::Chat *wc = g_session.chat(kMockWeekendClub)) {
+        wc->memberStatus = 3;  // composer::Member::Creator
+        wc->canBeReported = true;
+    }
 }
 
 void seedMockData() {
@@ -1082,6 +1198,7 @@ void seedMockData() {
         g_session.setFolder(work);
     }
     seedMockHistoryCore();
+    seedMockBatch4();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -1157,6 +1274,14 @@ telim::ui::playerbar::PlayerBarState g_playerBar;
 std::optional<telim::editor::EditorState> g_editor;
 std::string g_editorPath;  // file the open editor is editing
 bool g_storiesDirty = false;  // a StoryUpdated event arrived: rebuild items
+// Batch 4: stories strip / own-story sheets and inspector dialogs.
+telim::ui::storystrip::State g_storyStrip;
+telim::inspector::State g_inspector;
+std::string g_debugStories;    // TELIM_DEBUG_STORIES (mock)
+std::string g_debugInspector;  // TELIM_DEBUG_INSPECTOR=<members|media|...>
+int g_debugB4Frames = 0;
+int64_t g_storySeenChat = 0;   // last story marked viewed (chat, id)
+int32_t g_storySeenId = 0;
 // Thumbnail texture cache: local path -> cui_texture. cui_image_load
 // decodes from disk on every call, so the cache is load-once (capped
 // at 64 entries; the oldest entry is evicted). Textures live for the
@@ -1523,6 +1648,13 @@ void applyUpdates(const std::vector<Json> &updates) {
                                                   frame))
             continue;
         if (telim::info::applyInfoGiftsResponse(g_infoState, frame))
+            continue;
+        // Batch 4: stories (post / viewers / archive) and inspector
+        // (admins / member ops / add / invite / block) responses.
+        if (telim::ui::storystrip::applyStoriesResponse(g_storyStrip, g_session,
+                                                        frame))
+            continue;
+        if (telim::inspector::applyResponse(g_inspector, g_session, frame))
             continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -1913,11 +2045,31 @@ void pumpLiveStream() {
     }
 }
 
-void openStoriesForChat(int64_t chatId) {
+// The own chat: stories posted from "Your story" go here (live: the
+// user's private chat, whose id is the user id; mock: Saved Messages).
+int64_t selfStoryChatId() {
+    if (g_mock) return kMockSelfChat;
+    return g_session.myUserId();
+}
+
+std::string selfStoryName() {
+    if (const telim::data::Peer *p = g_session.peer(g_session.myUserId()))
+        if (!p->name.empty()) return p->name;
+    return "You";
+}
+
+std::vector<telim::ui::stories::StoryItem> buildStoryItems(int64_t chatId) {
     const telim::data::Chat *chat = g_session.chat(chatId);
-    std::string name = chat ? chat->title : "";
+    bool own = chatId == selfStoryChatId();
+    std::string name = own ? std::string("Your story")
+                           : (chat ? chat->title : std::string());
+    std::vector<telim::data::Story> stories = g_session.storiesForChat(chatId);
+    std::sort(stories.begin(), stories.end(),
+              [](const telim::data::Story &a, const telim::data::Story &b) {
+                  return a.date != b.date ? a.date < b.date : a.id < b.id;
+              });
     std::vector<telim::ui::stories::StoryItem> items;
-    for (const auto &s : g_session.storiesForChat(chatId)) {
+    for (const auto &s : stories) {
         telim::ui::stories::StoryItem it;
         it.id = s.id;
         it.chatId = chatId;
@@ -1933,52 +2085,58 @@ void openStoriesForChat(int64_t chatId) {
         it.expiresAt = s.expiresAt;
         it.fileId = s.fileId;
         it.size = s.size;
-        it.canBeReplied = true;
+        it.canBeReplied = !own;
+        it.postedToProfile = s.isPostedToChatPage;
         items.push_back(it);
     }
+    return items;
+}
+
+void openStoriesForChat(int64_t chatId) {
+    std::vector<telim::ui::stories::StoryItem> items = buildStoryItems(chatId);
     if (items.empty()) return;  // no active stories: no viewer, no toast spam
     if (!g_mock) {
         // Fetch the full story media for items that are header-only.
         for (const auto &it : items)
             if (!it.isLocal) g_api.requestStory(chatId, it.id);
     }
-    telim::ui::stories::openStories(g_stories, std::move(items), 0);
+    // Start at the first unseen story (all seen: the first one).
+    int start = 0;
+    for (int i = 0; i < (int)items.size(); i++)
+        if (!items[i].isRead) {
+            start = i;
+            break;
+        }
+    bool own = chatId == selfStoryChatId();
+    telim::ui::stories::openStories(g_stories, std::move(items), own ? 0 : start);
+    g_stories.own = own;
 }
 
 // Rebuild the stories viewer's items from the Session (after a
-// StoryUpdated event: a getStory response landed). Keeps the index.
+// StoryUpdated event: a getStory response landed, a story was read or
+// deleted). Keeps the index; reloads the media only when the current
+// item's media changed.
 void refreshStoriesItems() {
     if (!g_stories.open || g_stories.stories.empty()) return;
     int64_t chatId = g_stories.stories[0].chatId;
-    int index = g_stories.index;
-    const telim::data::Chat *chat = g_session.chat(chatId);
-    std::string name = chat ? chat->title : "";
-    std::vector<telim::ui::stories::StoryItem> items;
-    for (const auto &s : g_session.storiesForChat(chatId)) {
-        telim::ui::stories::StoryItem it;
-        it.id = s.id;
-        it.chatId = chatId;
-        it.posterName = name;
-        it.mediaKind = s.mediaKind == "Video" ? "video" : "photo";
-        it.path = s.localPath;
-        it.caption = s.caption;
-        it.width = s.width;
-        it.height = s.height;
-        it.duration = s.duration;
-        it.isLocal = s.isLocal;
-        it.isRead = s.isRead;
-        it.expiresAt = s.expiresAt;
-        it.fileId = s.fileId;
-        it.size = s.size;
-        it.canBeReplied = true;
-        items.push_back(it);
+    const telim::ui::stories::StoryItem cur = g_stories.stories[g_stories.index];
+    std::vector<telim::ui::stories::StoryItem> items = buildStoryItems(chatId);
+    if (items.empty()) {
+        telim::ui::stories::closeStories(g_stories);
+        return;
     }
-    if (items.empty()) return;
+    int index = 0;
+    for (int i = 0; i < (int)items.size(); i++)
+        if (items[i].id == cur.id) index = i;
+    bool mediaChanged = items[index].id != cur.id ||
+                        items[index].path != cur.path ||
+                        items[index].isLocal != cur.isLocal;
     g_stories.stories = std::move(items);
-    if (index >= (int)g_stories.stories.size()) index = 0;
     g_stories.index = index;
-    g_stories.loaded = false;
-    g_stories.error.clear();
+    if (mediaChanged) {
+        g_stories.loaded = false;
+        g_stories.error.clear();
+    }
 }
 
 // Inspector shared-media entries for one (chat, tab). Live mode
@@ -2058,17 +2216,98 @@ fluid::FluidInspectorData buildInspectorData(cui_ctx *ui,
                                  chat.kind == "Channel");
     }
     d.isMuted = chat.mute == telim::data::Chat::Mute::Muted;
-    // Inline members (info.md §2.2, kMembersInlineMax = 5).
+    // Inline members (info.md §2.2, kMembersInlineMax = 5), owner and
+    // admins first (batch 4), each with its role badge.
     static std::vector<telim::data::Member> inlineMembers;
-    inlineMembers = telim::profile::inlineMembers(g_session.members(chat.id));
+    inlineMembers = telim::profile::inlineMembers(
+        telim::inspector::sortMembers(g_session.members(chat.id)));
     d.inlineMembers = &inlineMembers;
     d.memberTotalCount = (int)g_session.memberTotalCount(chat.id);
+    for (const auto &m : inlineMembers)
+        d.memberBadges.push_back(telim::inspector::roleBadge(m));
+    // Batch 4: quick tiles and the dangerous-actions group.
+    for (telim::inspector::Tile t : telim::inspector::quickTiles(chat))
+        d.tiles.push_back((int)t);
+    for (const auto &item : telim::inspector::dangerousActions(chat)) {
+        d.dangerLabels.push_back(item.label);
+        using D = telim::inspector::Danger;
+        d.dangerIcons.push_back(item.kind == D::Leave    ? "logout"
+                                : item.kind == D::Delete ? "delete"
+                                : item.kind == D::Block  ? "user-block"
+                                                         : "flag");
+    }
     return d;
+}
+
+void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId);
+void openReportChatBox(int64_t chatId);
+
+// Batch 4: the inspector's new click reports (tiles, members, media
+// View all, dangerous actions).
+void handleInspectorBatch4(cui_ctx *ui, const fluid::FluidInspectorData &d,
+                           const telim::data::Chat &chat) {
+    using telim::inspector::Tile;
+    switch (d.clickedTile) {
+        case (int)Tile::Mute:
+            if (chat.mute == telim::data::Chat::Mute::Muted) {
+                executeChatMenuAction(ui, (int)telim::menu::MenuAction::kUnmuteAction,
+                                      chat.id);
+            } else {
+                // Fluid: "Mute duration selector".
+                executeChatMenuAction(ui, (int)telim::menu::MenuAction::kMuteCustom,
+                                      chat.id);
+            }
+            break;
+        case (int)Tile::Add:
+            telim::inspector::openAdd(g_inspector, chat.id);
+            break;
+        case (int)Tile::Call:
+            cui_toast_ex(ui, "Calls arrive in the P3 track", nullptr);
+            break;
+        case (int)Tile::Search:
+            // Batch 3's Ctrl+F bar, scoped to this chat.
+            g_historyState.search.active = true;
+            g_historyState.search.focusField = true;
+            if (cui_popover_is_open(ui, "inspector-popover")) {
+                cui_popover_close(ui, "inspector-popover");
+                g_fluid.inspectorOpen = false;
+            }
+            break;
+        default:
+            break;
+    }
+    if (d.clickedViewAllMembers || d.clickedMemberUserId != 0)
+        telim::inspector::openMembers(g_inspector, chat.id);
+    if (d.clickedViewAllMedia) g_inspector.mediaOpen = true, g_inspector.chatId = chat.id;
+    if (d.clickedDanger >= 0) {
+        std::vector<telim::inspector::DangerItem> items =
+            telim::inspector::dangerousActions(chat);
+        if (d.clickedDanger < (int)items.size()) {
+            using D = telim::inspector::Danger;
+            switch (items[d.clickedDanger].kind) {
+                case D::Leave:
+                    executeChatMenuAction(ui, (int)telim::menu::MenuAction::kLeaveChat,
+                                          chat.id);
+                    break;
+                case D::Delete:
+                    executeChatMenuAction(ui, (int)telim::menu::MenuAction::kDeleteChat,
+                                          chat.id);
+                    break;
+                case D::Block:
+                    telim::inspector::openBlock(g_inspector, chat.id, chat.title);
+                    break;
+                case D::Report:
+                    openReportChatBox(chat.id);
+                    break;
+            }
+        }
+    }
 }
 
 // Act on the inspector's click reports (profiles tranche).
 void handleInspectorClicks(cui_ctx *ui, const fluid::FluidInspectorData &d,
                            const telim::data::Chat &chat) {
+    handleInspectorBatch4(ui, d, chat);
     if (d.clickedSharedMediaId != 0)
         openSharedMediaMessage(chat.id, g_fluid.inspectorTab,
                                d.clickedSharedMediaId);
@@ -2312,6 +2551,8 @@ void syncDialogsFilter() {
 // mock forwards). TDLib ids are positive; 1000+ never collides with
 // the seeded mock ids (1..6) or with 0 ("no message" —
 // findMessageInWindow refuses it and the model ignores it).
+void openExternalUrl(cui_ctx *ui, const std::string &url);  // batch 4, below
+
 int64_t nextMockMsgId() {
     static int64_t next = 1000;
     return ++next;
@@ -2345,6 +2586,17 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
     telim::data::Message m;
     m.id = nextMockMsgId();
     m.text = ft.text;
+    // Batch 4: the mock echo keeps the formatting, as the server's
+    // messageText would.
+    for (const telim::composer::Entity &e : ft.entities) {
+        telim::data::TextEntity te;
+        te.offset = e.offset;
+        te.length = e.length;
+        te.type = e.type;
+        te.url = e.url;
+        te.language = e.language;
+        m.entities.push_back(te);
+    }
     m.mine = true;
     m.date = (int64_t)std::time(nullptr);
     m.status = telim::data::Message::Status::Sent;
@@ -2761,6 +3013,13 @@ void openReportBox(int64_t chatId, int64_t messageId) {
     }
 }
 
+// Batch 4: report the whole chat from the inspector (reportChat with
+// no message ids). Same box and mock flow as a message report.
+void openReportChatBox(int64_t chatId) {
+    openReportBox(chatId, 0);
+    g_reportBox.messageIds.clear();
+}
+
 // Boxes-A (mock only): advance the report box one canned step, in
 // place of a server ReportChatResult. Options -> Text (details
 // required) -> Done; Messages -> Done.
@@ -2888,6 +3147,7 @@ void executeHistoryCoreActions(cui_ctx *ui, int64_t chatId,
         g_session.applyLocalReaction(chatId, action.reactionMessageId,
                                      action.reactionEmoji, !mineNow);
     }
+    if (!action.openUrl.empty()) openExternalUrl(ui, action.openUrl);
     if (!action.chatAction.empty() && action.chatActionChatId != 0 && !g_mock)
         g_api.sendChatAction(action.chatActionChatId, action.chatAction);
     if (action.cloudDraft.save) {
@@ -3176,6 +3436,264 @@ void handleEditorOverlay(cui_ctx *ui) {
         }
         g_editor.reset();
         g_editorPath.clear();
+    }
+}
+
+// ------------------------------------------------------------- batch 4
+// Act on a stories-strip / sheet action.
+void runStoryAction(cui_ctx *ui, const telim::ui::storystrip::Action &a) {
+    namespace ss = telim::ui::storystrip;
+    if (a.openChatId != 0) {
+        if (!g_mock) g_api.stories().getChatActiveStories(a.openChatId);
+        openStoriesForChat(a.openChatId);
+    }
+    if (a.openOwn) openStoriesForChat(selfStoryChatId());
+    auto setHidden = [&](int64_t chatId, bool hidden) {
+        if (!g_mock) g_api.client().send(ss::setStoriesHiddenRequest(chatId, hidden));
+        // Mirror the server's updateChatActiveStories(list) right away.
+        g_session.setStoriesHidden(chatId, hidden);
+        const telim::data::Chat *c = g_session.chat(chatId);
+        std::string t = (hidden ? "Stories hidden: " : "Stories shown: ") +
+                        (c ? c->title : std::string("chat"));
+        cui_toast_ex(ui, t.c_str(), nullptr);
+    };
+    if (a.hideChatId != 0) setHidden(a.hideChatId, true);
+    if (a.unhideChatId != 0) setHidden(a.unhideChatId, false);
+    if (a.post) {
+        ss::PostDraft d = ss::draftFromState(g_storyStrip);
+        bool premium = g_session.isPremium();
+        std::string err = ss::validatePostDraft(
+            d, std::filesystem::exists(d.mediaPath), premium);
+        if (!err.empty()) {
+            g_storyStrip.postError = err;
+        } else if (g_mock) {
+            // Mock: the story appears locally as the server's echo would.
+            telim::data::Story st;
+            st.chatId = selfStoryChatId();
+            static int32_t nextId = 900;
+            st.id = ++nextId;
+            st.date = (int64_t)std::time(nullptr);
+            st.expiresAt = st.date + (int64_t)d.periodHours * 3600;
+            st.isRead = true;
+            st.mediaKind = ss::storyMediaKind(d.mediaPath) == "video" ? "Video" : "Photo";
+            st.caption = d.caption;
+            st.localPath = d.mediaPath;
+            st.isLocal = true;
+            st.isPostedToChatPage = d.postToProfile;
+            g_session.addLocalStory(st);
+            g_storyStrip.postOpen = false;
+            cui_toast_ex(ui, "Story posted (mock)", nullptr);
+        } else {
+            if (d.mediaPath.size() && ss::storyMediaKind(d.mediaPath) == "video") {
+                telim::media::MediaInfo info = telim::media::probeFile(d.mediaPath);
+                d.videoDuration = info.durationSeconds;
+            }
+            g_storyStrip.postError.clear();
+            g_storyStrip.postExtra =
+                g_api.client().send(ss::postStoryRequest(selfStoryChatId(), d));
+        }
+    }
+    if (a.confirmDelete) {
+        int64_t chatId = g_storyStrip.deleteChatId;
+        int32_t id = g_storyStrip.deleteStoryId;
+        if (!g_mock) g_api.client().send(ss::deleteStoryRequest(chatId, id));
+        // updateStoryDeleted follows live; drop it locally now.
+        g_session.removeStory(chatId, id);
+        cui_toast_ex(ui, "Story deleted", nullptr);
+    }
+    if (a.togglePostedId != 0) {
+        int64_t chatId = g_storyStrip.archiveChatId;
+        if (!g_mock)
+            g_api.client().send(ss::togglePostedToProfileRequest(
+                chatId, a.togglePostedId, a.togglePostedTo));
+        for (auto &arch : g_storyStrip.archive)
+            if (arch.id == a.togglePostedId) arch.postedToProfile = a.togglePostedTo;
+        cui_toast_ex(ui, a.togglePostedTo ? "Pinned to your profile"
+                                          : "Removed from your profile",
+                     nullptr);
+    }
+}
+
+// Strip drawn inside the chat list (between search and tabs).
+void drawStoriesStripInList(cui_ctx *ui) {
+    // Live: ask TDLib for the active stories once (it answers with
+    // updateChatActiveStories per chat, main and hidden lists).
+    if (!g_mock && !g_storyStrip.liveLoadRequested &&
+        g_td.authState() == AuthState::Ready) {
+        g_storyStrip.liveLoadRequested = true;
+        g_api.client().send(telim::ui::storystrip::loadActiveStoriesRequest(false));
+        g_api.client().send(telim::ui::storystrip::loadActiveStoriesRequest(true));
+    }
+    telim::ui::storystrip::Action a = telim::ui::storystrip::drawStrip(
+        ui, g_session, g_storyStrip, selfStoryChatId(), selfStoryName().c_str(),
+        g_fluid.dark);
+    runStoryAction(ui, a);
+}
+
+// Viewer bookkeeping: mark the visible story viewed (openStory live,
+// local read state always) and run the own-story actions.
+void handleStoriesViewerBatch4(cui_ctx *ui) {
+    namespace ss = telim::ui::storystrip;
+    if (!g_stories.open || g_stories.stories.empty()) {
+        g_storySeenChat = 0;
+        g_storySeenId = 0;
+        return;
+    }
+    const telim::ui::stories::StoryItem &it = g_stories.stories[g_stories.index];
+    if (!g_stories.own && (it.chatId != g_storySeenChat || it.id != g_storySeenId)) {
+        g_storySeenChat = it.chatId;
+        g_storySeenId = it.id;
+        if (!g_mock) g_api.client().send(ss::openStoryRequest(it.chatId, it.id));
+        if (!it.isRead) g_session.markStoriesRead(it.chatId, it.id);
+    }
+    switch (g_stories.ownAction) {
+        case 1:  // viewers
+            ss::openViewers(g_storyStrip, it.chatId, it.id);
+            if (g_mock) {
+                ss::seedMockViewers(g_storyStrip, g_session);
+            } else {
+                g_storyStrip.viewersLoading = true;
+                g_storyStrip.viewersExtra = g_api.client().send(
+                    ss::storyViewersRequest(it.chatId, it.id, "", 50));
+            }
+            break;
+        case 2: {  // pin / unpin to profile
+            bool to = !it.postedToProfile;
+            if (!g_mock)
+                g_api.client().send(
+                    ss::togglePostedToProfileRequest(it.chatId, it.id, to));
+            if (const telim::data::Story *s = g_session.story(it.chatId, it.id)) {
+                telim::data::Story copy = *s;
+                copy.isPostedToChatPage = to;
+                g_session.addLocalStory(copy);
+            }
+            cui_toast_ex(ui, to ? "Pinned to your profile" : "Removed from your profile",
+                         nullptr);
+            break;
+        }
+        case 3:  // delete (confirm first)
+            ss::openDeleteConfirm(g_storyStrip, it.chatId, it.id);
+            break;
+        case 4:  // archived stories
+            ss::openArchive(g_storyStrip, it.chatId);
+            if (g_mock) {
+                ss::seedMockArchive(g_storyStrip);
+            } else {
+                g_storyStrip.archiveLoading = true;
+                g_storyStrip.archiveExtra =
+                    g_api.client().send(ss::archivedStoriesRequest(it.chatId, 0, 50));
+            }
+            break;
+        default:
+            break;
+    }
+    g_stories.ownAction = 0;
+}
+
+// TELIM_DEBUG_STORIES / TELIM_DEBUG_INSPECTOR (mock): put one state on
+// screen a few frames in, for screenshots.
+void runBatch4Debug(cui_ctx *ui) {
+    namespace ss = telim::ui::storystrip;
+    if (!g_mock || (g_debugStories.empty() && g_debugInspector.empty())) return;
+    int f = ++g_debugB4Frames;
+    if (f == 2 && g_debugInspector == "actions")
+        cui_scroll_to(ui, "inspector-scroll", 100000.0f);
+    const std::string &v = g_debugStories;
+    // Viewers / delete sheets open over the story viewer: wait until the
+    // viewer has drawn once so it already holds the lower modal layer,
+    // as it does when the user presses the button.
+    if (f == 5 && v == "viewers") {
+        ss::openViewers(g_storyStrip, selfStoryChatId(), 61);
+        ss::seedMockViewers(g_storyStrip, g_session);
+    } else if (f == 5 && v == "delete") {
+        ss::openDeleteConfirm(g_storyStrip, selfStoryChatId(), 61);
+    }
+    if (f != 3) return;
+    std::string F = g_fixturesDir.empty() ? std::string() : g_fixturesDir + "/";
+    if (v == "viewer") {
+        openStoriesForChat(-10);  // Dave: segmented, first one seen
+    } else if (v == "own" || v == "viewers" || v == "delete") {
+        openStoriesForChat(selfStoryChatId());
+    } else if (v == "post") {
+        ss::openPost(g_storyStrip);
+        std::snprintf(g_storyStrip.postPath, sizeof g_storyStrip.postPath, "%s",
+                      (F + "photo.png").c_str());
+        std::snprintf(g_storyStrip.postCaption, sizeof g_storyStrip.postCaption,
+                      "%s", "Weekend in Barcelona");
+    } else if (v == "posted") {
+        // Post through the real mock path, then show the strip.
+        ss::openPost(g_storyStrip);
+        std::snprintf(g_storyStrip.postPath, sizeof g_storyStrip.postPath, "%s",
+                      (F + "photo.png").c_str());
+        ss::Action a;
+        a.post = true;
+        runStoryAction(ui, a);
+    } else if (v == "all") {
+        g_storyStrip.viewAllOpen = true;
+    } else if (v == "archive") {
+        ss::openArchive(g_storyStrip, selfStoryChatId());
+        ss::seedMockArchive(g_storyStrip);
+    }
+    const std::string &iv = g_debugInspector;
+    int64_t chatId = g_selectedChatId;
+    if (iv == "members") {
+        telim::inspector::openMembers(g_inspector, chatId);
+    } else if (iv == "admins") {
+        telim::inspector::openMembers(g_inspector, chatId, true);
+    } else if (iv == "kick" || iv == "promote") {
+        telim::inspector::openMembers(g_inspector, chatId);
+        g_inspector.op = iv == "kick" ? telim::inspector::State::Op::Kick
+                                      : telim::inspector::State::Op::Promote;
+        g_inspector.opUserId = 103;
+        g_inspector.opName = "Emma Wilson";
+    } else if (iv == "media") {
+        g_inspector.mediaOpen = true;
+        g_inspector.chatId = chatId;
+    } else if (iv == "add") {
+        telim::inspector::openAdd(g_inspector, chatId);
+    } else if (iv == "block") {
+        if (const telim::data::Chat *c = g_session.chat(-2))
+            telim::inspector::openBlock(g_inspector, c->id, c->title);
+    } else if (iv == "leave") {
+        executeChatMenuAction(ui, (int)telim::menu::MenuAction::kLeaveChat, chatId);
+    }
+}
+
+void drawBatch4Overlays(cui_ctx *ui) {
+    namespace ss = telim::ui::storystrip;
+    runBatch4Debug(ui);
+    // Archive sheet opened from the strip / View all: load it once.
+    if (g_storyStrip.archiveOpen && g_storyStrip.archive.empty() &&
+        !g_storyStrip.archiveLoading && g_storyStrip.archiveError.empty()) {
+        if (g_mock) {
+            ss::seedMockArchive(g_storyStrip);
+        } else {
+            g_storyStrip.archiveLoading = true;
+            g_storyStrip.archiveExtra = g_api.client().send(
+                ss::archivedStoriesRequest(g_storyStrip.archiveChatId, 0, 50));
+        }
+    }
+    ss::Action a = ss::drawSheets(ui, g_session, g_storyStrip, selfStoryChatId(),
+                                  g_session.isPremium(), g_fluid.dark);
+    runStoryAction(ui, a);
+    // Inspector dialogs (members, add, media View all, block).
+    std::vector<telim::inspector::MediaCell> cells;
+    bool mediaLoading = false;
+    if (g_inspector.mediaOpen && g_inspector.chatId != 0) {
+        buildInspectorSharedMedia(ui, g_inspector.chatId, g_fluid.inspectorTab);
+        for (const auto &e : g_sharedEntries)
+            cells.push_back({e.messageId, e.kind, e.title, e.duration, e.thumb});
+        mediaLoading = !g_mock && !g_session.sharedMediaLoaded(
+                                       g_inspector.chatId, g_fluid.inspectorTab);
+    }
+    int64_t clicked = telim::inspector::drawDialogs(
+        ui, g_inspector, g_session, g_api, g_mock, g_fluid.inspectorTab, cells,
+        mediaLoading);
+    if (clicked != 0)
+        openSharedMediaMessage(g_inspector.chatId, g_fluid.inspectorTab, clicked);
+    if (!g_inspector.toast.empty()) {
+        cui_toast_ex(ui, g_inspector.toast.c_str(), nullptr);
+        g_inspector.toast.clear();
     }
 }
 
@@ -3886,6 +4404,8 @@ void drawOverlayBoxes(cui_ctx *ui) {
         telim::ui::stories::drawStoriesViewer(
             ui, g_stories, g_mock ? nullptr : &g_api);
     }
+    handleStoriesViewerBatch4(ui);
+    drawBatch4Overlays(ui);
 }
 
 // ------------------------------------------------------------- Fluid titlebar
@@ -4317,6 +4837,9 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             po.gap = 0;
             if (cui_popover_begin(ui, "inspector-popover", &po)) {
                 fluid::FluidInspectorData d = buildInspectorData(ui, chat);
+                // A popover sizes to its content: give the panel's own
+                // scroll area an explicit height (batch 4).
+                d.scrollHeight = std::max(240.0f, cui_viewport_size(ui).y - 190.0f);
                 if (fluid::fluid_draw_inspector(ui, d, g_fluid.inspectorTab)) {
                     g_fluid.inspectorOpen = false;
                     g_fluid.save();
@@ -5793,6 +6316,44 @@ void draw_accounts_panel(cui_ctx *ui) {
     cui_dialog_end(ui);
 }
 
+// Batch 4: italic entities need an oblique face. CUI ships Inter
+// Regular/Medium only, so use the first oblique sans installed on the
+// system (fonts-dejavu-core, Noto, Liberation); none -> upright muted.
+void loadItalicFont(cui_ctx *ui) {
+    static const char *const kPaths[] = {
+        "/usr/share/fonts/truetype/inter/Inter-Italic.ttf",
+        "/usr/share/fonts/opentype/inter/Inter-Italic.otf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Italic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+    };
+    for (const char *p : kPaths) {
+        if (!std::filesystem::exists(p)) continue;
+        cui_font f = cui_font_load_file(ui, p);
+        if (f >= 0) {
+            telim::history::setItalicFont(f);
+            return;
+        }
+    }
+}
+
+// Batch 4: open a link entity (scheme already checked by
+// richtext::isOpenableUrl) with the desktop opener; no shell involved.
+void openExternalUrl(cui_ctx *ui, const std::string &url) {
+    if (!telim::richtext::isOpenableUrl(url)) return;
+    const char *argv[] = {"xdg-open", url.c_str(), nullptr};
+    pid_t pid = 0;
+    int rc = posix_spawnp(&pid, "xdg-open", nullptr, nullptr,
+                          const_cast<char *const *>(argv), environ);
+    if (rc != 0) {
+        cui_toast_ex(ui, "Couldn't open the link (xdg-open missing)", nullptr);
+        return;
+    }
+    std::string t = "Opening " + url;
+    cui_toast_ex(ui, t.c_str(), nullptr);
+}
+
 void frame(cui_ctx *ui, void *) {
     fluid::fluid_apply_theme(ui, g_fluid.dark);
     cui_set_reduced_motion(ui, g_fluid.reducedMotion);
@@ -5811,6 +6372,7 @@ void frame(cui_ctx *ui, void *) {
     // First frame: apply the shell's first-show work mode.
     if (g_firstFrame) {
         g_firstFrame = false;
+        loadItalicFont(ui);
         telim::shell::Shell::Geometry geo = g_shell.geometry();
         if (geo.maximized) cui_app_maximize(nullptr);
         else if (g_shell.startMinimized()) cui_app_minimize(nullptr);
@@ -6280,6 +6842,10 @@ int main(int argc, char **argv) {
     // P2 media: history thumbnail callback (cached textures) and the
     // stories refresh flag (a getStory response rebuilds the viewer).
     g_historyState.mediaThumbnailFor = historyThumbnail;
+    // Batch 4: the stories strip sits between the list search and tabs.
+    g_dialogsState.drawBelowSearch = [](cui_ctx *ui) {
+        drawStoriesStripInList(ui);
+    };
     g_session.bus().subscribe([](const telim::data::Event &e) {
         if (e.type == telim::data::EventType::StoryUpdated)
             g_storiesDirty = true;
@@ -6310,8 +6876,13 @@ int main(int argc, char **argv) {
         }
     }
     if (const char *di = std::getenv("TELIM_DEBUG_INSPECTOR")) {
-        if (std::atoi(di) != 0) g_fluid.inspectorOpen = true;
+        // Batch 4: a name (members|admins|kick|promote|media|actions|
+        // add|block|leave) opens the panel and that state.
+        if (std::atoi(di) != 0 || (di[0] && !std::isdigit((unsigned char)di[0])))
+            g_fluid.inspectorOpen = true;
+        if (di[0] && !std::isdigit((unsigned char)di[0])) g_debugInspector = di;
     }
+    if (const char *ds = std::getenv("TELIM_DEBUG_STORIES")) g_debugStories = ds;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;

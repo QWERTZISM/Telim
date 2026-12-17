@@ -183,6 +183,9 @@ struct HistoryState {
         bool draggingThumb = false;
         float dragOffset = 0;
         int64_t menuMessageId = 0;  // message under the last right click
+        // Batch 4: revealed spoilers, as (message id, spoiler entity
+        // index) — a click on a covered spoiler reveals it.
+        std::vector<std::pair<int64_t, int>> revealedSpoilers;
         int menuFrames = 0;         // frames since the menu opened
         // Per-row layout cache (row key -> layout); opaque, owned by
         // history_view.cpp.
@@ -298,6 +301,9 @@ struct HistoryAction {
     // Reaction chip under a bubble clicked: toggle this emoji.
     int64_t reactionMessageId = 0;
     std::string reactionEmoji;
+    // Batch 4: a link entity in a bubble was clicked (already checked
+    // with richtext::isOpenableUrl); main.cpp opens it.
+    std::string openUrl;
     // sendChatAction to issue ("chatActionTyping" / "chatActionCancel").
     std::string chatAction;
     int64_t chatActionChatId = 0;

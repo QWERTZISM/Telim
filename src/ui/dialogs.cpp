@@ -352,11 +352,33 @@ bool chatHasUnreadMentions(const data::Chat &chat) {
     return chat.unreadMentions > 0;
 }
 
+// The row shows one line: a multi-line message or draft has its line
+// breaks (and the blanks around them) folded into single spaces.
+static std::string singleLine(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    bool pendingSpace = false;
+    for (char ch : s) {
+        if (ch == '\n' || ch == '\r' || ch == '\t') {
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            pendingSpace = !out.empty();
+            continue;
+        }
+        if (pendingSpace) {
+            if (ch == ' ') continue;
+            out.push_back(' ');
+            pendingSpace = false;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 std::string dialogPreviewText(const data::Chat &chat) {
     if (chat.typing) return "typing…";
     if (!chat.cloudDraftText.empty())
-        return "Draft: " + chat.cloudDraftText;
-    return chat.lastText;
+        return "Draft: " + singleLine(chat.cloudDraftText);
+    return singleLine(chat.lastText);
 }
 
 DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
@@ -378,6 +400,7 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
     // rather than wrap): All / Unread / Groups / Channels, then one tab
     // per chat folder (dialogs.md §2.5). Hidden while searching
     // (dialogs.md §2.1 step 2) — the search already scopes the list.
+    if (state.query.empty() && state.drawBelowSearch) state.drawBelowSearch(ui);
     if (state.query.empty()) {
         std::vector<std::string> labels = dialogTabLabels(session);
         std::vector<const char *> ptrs;
