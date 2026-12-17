@@ -101,7 +101,8 @@ target_sources(telim PRIVATE
                src/ui/boxes/peer_list_box.cpp
                src/ui/stories_strip.cpp
                src/ui/inspector.cpp
-               src/ui/sections.cpp)
+               src/ui/sections.cpp
+               src/ui/admin.cpp)
 
 # Profiles + settings tranche (info panes, settings screens, profile
 # parsing, local settings store).
@@ -705,6 +706,21 @@ if(BUILD_TESTING)
     target_link_libraries(test_polls_threads PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES})
     add_test(NAME polls_threads COMMAND test_polls_threads)
+
+    # Batch 6: groups / channels administration (creation, settings,
+    # permissions, admins, removed / restricted users, invite links,
+    # join requests, admin log; TDLib request shapes).
+    add_executable(test_groups_admin tests/test_groups_admin.cpp
+                   src/ui/admin.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_groups_admin PRIVATE src)
+    target_compile_options(test_groups_admin PRIVATE -Wall -Wextra)
+    target_link_libraries(test_groups_admin PRIVATE cui::cui)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_groups_admin PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME groups_admin COMMAND test_groups_admin)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp
