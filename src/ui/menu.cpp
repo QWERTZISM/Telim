@@ -300,6 +300,32 @@ Menu messageContextMenu(const data::Message &msg, bool mine,
                          true, false, nullptr));
     menu.items.insert(menu.items.begin() + (long)at, extra.begin(),
                       extra.end());
+    // Batch 5: thread entry after Reply; poll actions at the end.
+    if (msg.hasReplyInfo && msg.id > 0 && !msg.scheduled &&
+        (msg.isChannelPost || msg.replyCount > 0)) {
+        size_t r = 0;
+        for (size_t i = 0; i < menu.items.size(); i++)
+            if (menu.items[i].action == static_cast<int>(MenuAction::kReply)) r = i + 1;
+        menu.items.insert(menu.items.begin() + (long)r,
+                          item(msg.isChannelPost ? "View comments" : "View replies",
+                               MenuAction::kViewReplies, CUI_ICON_MESSAGE_SQUARE,
+                               true, false, nullptr));
+    }
+    if (msg.poll.valid) {
+        bool voted = false;
+        for (const auto &o : msg.poll.options) voted = voted || o.chosen;
+        if (voted && !msg.poll.closed && !msg.poll.quiz && msg.poll.revoting)
+            menu.items.push_back(item("Retract vote", MenuAction::kRetractVote,
+                                      CUI_ICON_UNDO_2, true, false, nullptr));
+        if (!msg.poll.anonymous && msg.poll.totalVoters > 0 &&
+            (voted || msg.poll.closed))
+            menu.items.push_back(item("View results", MenuAction::kPollResults,
+                                      CUI_ICON_CHART_BAR, true, false, nullptr));
+        if (mine && !msg.poll.closed && !msg.scheduled && msg.id > 0)
+            menu.items.push_back(item(msg.poll.quiz ? "Stop quiz" : "Stop poll",
+                                      MenuAction::kStopPoll, CUI_ICON_CIRCLE_X,
+                                      true, true, nullptr));
+    }
     return menu;
 }
 

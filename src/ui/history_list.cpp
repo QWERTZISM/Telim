@@ -300,6 +300,16 @@ bool canRevoke(const data::Chat &chat, const std::vector<int64_t> &ids) {
     return true;
 }
 
+std::string commentsLabel(int replyCount, bool channelPost) {
+    if (channelPost) {
+        if (replyCount <= 0) return "Leave a comment";
+        return replyCount == 1 ? std::string("1 comment")
+                               : std::to_string(replyCount) + " comments";
+    }
+    return replyCount == 1 ? std::string("1 reply")
+                           : std::to_string(replyCount) + " replies";
+}
+
 bool canCopyLink(const data::Chat &chat) {
     return chat.kind == "Channel" || chat.kind == "Group";
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <set>
@@ -290,6 +291,9 @@ void Session::upsertChat(const Json &chat) {
             c.canSendBasic = perm->find("can_send_basic_messages")
                                  ? fieldBool(*perm, "can_send_basic_messages")
                                  : true;
+    if (const Json *perm = chat.find("permissions"))
+        if (perm->isObject()) c.canPinMessages = fieldBool(*perm, "can_pin_messages");
+    c.hasScheduledMessages = fieldBool(chat, "has_scheduled_messages");
     if (const Json *type = chat.find("type")) {
         c.supergroupId = fieldInt(*type, "supergroup_id");
         c.basicGroupId = fieldInt(*type, "basic_group_id");
@@ -690,7 +694,10 @@ void parseMedia(Message &out, const Json &content) {
     Message::Media &md = out.media;
     std::string t = content.tdType();
     const Json *cap = content.find("caption");
-    if (cap && cap->isObject()) md.caption = fieldStr(*cap, "text");
+    if (cap && cap->isObject()) {
+        md.caption = fieldStr(*cap, "text");
+        md.captionEntities = parseTextEntities(*cap);
+    }
     auto objField = [&](const char *key) -> const Json * {
         const Json *v = content.find(key);
         return (v && v->isObject()) ? v : nullptr;
@@ -855,6 +862,30 @@ Message Session::messageFromTl(const Json &m) {
     if (content) out.entities = contentEntities(*content);
     out.kind = content ? content->tdType() : "";
     if (content) parseMedia(out, *content);
+    if (content && content->tdType() == "messagePoll") {
+        if (const Json *p = content->find("poll")) parsePoll(*p, out.poll);
+    } else if (content && content->tdType() == "messageChecklist") {
+        if (const Json *l = content->find("list")) parseChecklist(*l, out.checklist);
+    }
+    // Batch 5: scheduling state, thread, comments / replies.
+    if (const Json *ss = m.find("scheduling_state"); ss && ss->isObject()) {
+        out.scheduled = true;
+        if (ss->tdType() == "messageSchedulingStateSendWhenOnline")
+            out.sendWhenOnline = true;
+        else
+            out.scheduleDate = (int32_t)fieldInt(*ss, "send_date");
+    }
+    if (const Json *tp = m.find("topic_id");
+        tp && tp->isObject() && tp->tdType() == "messageTopicThread")
+        out.threadId = fieldInt(*tp, "message_thread_id");
+    else
+        out.threadId = fieldInt(m, "message_thread_id");
+    out.isChannelPost = fieldBool(m, "is_channel_post");
+    if (const Json *ii = m.find("interaction_info"); ii && ii->isObject())
+        if (const Json *ri = ii->find("reply_info"); ri && ri->isObject()) {
+            out.hasReplyInfo = true;
+            out.replyCount = (int)fieldInt(*ri, "reply_count");
+        }
     out.date = fieldInt(m, "date");
     out.mediaAlbumId = fieldInt(m, "media_album_id");
     const Json *reply = m.find("reply_to");
@@ -1019,6 +1050,13 @@ void Session::applyNewMessage(const Json &message, bool chatOpen) {
     if (!c) return;
     Message m = messageFromTl(message);
     if (m.id == 0) return;
+    // Batch 5: a scheduled message belongs to the scheduled list, never
+    // to the history window.
+    if (m.scheduled) {
+        upsertScheduled(m);
+        c->hasScheduledMessages = true;
+        return;
+    }
     // Own message still sending: match the local echo by sending_id and
     // adopt the temporary server id (same match as
     // applySentMessageResponse; the update may arrive first).
@@ -1151,6 +1189,12 @@ void Session::applyMessageContent(int64_t chatId, int64_t messageId,
         if (m.id == messageId) {
             m.text = txt;
             m.entities = contentEntities(newContent);
+            if (newContent.tdType() == "messagePoll") {
+                if (const Json *p = newContent.find("poll")) parsePoll(*p, m.poll);
+            } else if (newContent.tdType() == "messageChecklist") {
+                if (const Json *l = newContent.find("list"))
+                    parseChecklist(*l, m.checklist);
+            }
             bus_.publish(
                 Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
             break;
@@ -1162,6 +1206,7 @@ void Session::applyMessageContent(int64_t chatId, int64_t messageId,
 
 void Session::applyDeleteMessages(int64_t chatId,
                                   const std::vector<int64_t> &ids) {
+    for (int64_t id : ids) removeScheduled(chatId, id);
     Chat *c = findChat(chatId);
     if (!c) return;
     for (int64_t id : ids) {
@@ -1813,6 +1858,7 @@ void Session::clear() {
     bots_.clear();
     options_.clear();
     sendingToTemp_.clear();
+    scheduled_.clear();
     peerFull_.clear();
     members_.clear();
     memberTotalCounts_.clear();
@@ -2060,6 +2106,248 @@ bool Session::applyChatMessageSenders(int64_t chatId, const Json &senders) {
         c->sendAsOptions.push_back(opt);
     }
     return true;
+}
+
+
+// ---------------------------------------------------------------- batch 5
+namespace {
+std::string formattedOrString(const Json *v) {
+    if (!v) return "";
+    if (v->isObject()) return fieldStr(*v, "text");
+    return v->asString();
+}
+int64_t senderIdOf(const Json &s) {
+    if (!s.isObject()) return 0;
+    if (s.tdType() == "messageSenderUser") return fieldInt(s, "user_id");
+    if (s.tdType() == "messageSenderChat") return fieldInt(s, "chat_id");
+    return 0;
+}
+void recountPoll(Message::Poll &p) {
+    int total = 0;
+    for (const auto &o : p.options) total += o.voterCount;
+    // Percentages over voters, not votes (multiple-answer polls can
+    // exceed 100 in sum, as Telegram shows them).
+    int voters = std::max(p.totalVoters, 1);
+    for (auto &o : p.options)
+        o.percent = p.totalVoters > 0 ? (int)std::lround(o.voterCount * 100.0 / voters) : 0;
+    (void)total;
+}
+}  // namespace
+
+bool parsePoll(const Json &poll, Message::Poll &out) {
+    if (!poll.isObject() || poll.tdType() != "poll") return false;
+    Message::Poll p;
+    p.valid = true;
+    p.id = fieldInt(poll, "id");
+    p.question = formattedOrString(poll.find("question"));
+    if (const Json *opts = poll.find("options"); opts && opts->isArray())
+        for (const Json &o : opts->arr) {
+            Message::PollOption po;
+            po.text = formattedOrString(o.find("text"));
+            po.voterCount = (int)fieldInt(o, "voter_count");
+            po.percent = (int)fieldInt(o, "vote_percentage");
+            po.chosen = fieldBool(o, "is_chosen");
+            po.beingChosen = fieldBool(o, "is_being_chosen");
+            p.options.push_back(po);
+        }
+    p.totalVoters = (int)fieldInt(poll, "total_voter_count");
+    p.anonymous = fieldBool(poll, "is_anonymous", true);
+    p.multiple = fieldBool(poll, "allows_multiple_answers");
+    p.revoting = fieldBool(poll, "allows_revoting", true);
+    p.closed = fieldBool(poll, "is_closed");
+    p.canGetVoters = fieldBool(poll, "can_get_voters", !p.anonymous);
+    p.closeDate = (int32_t)fieldInt(poll, "close_date");
+    if (const Json *rv = poll.find("recent_voter_ids"); rv && rv->isArray())
+        for (const Json &v : rv->arr)
+            if (int64_t id = senderIdOf(v)) p.recentVoters.push_back(id);
+    if (const Json *t = poll.find("type"); t && t->isObject() &&
+                                          t->tdType() == "pollTypeQuiz") {
+        p.quiz = true;
+        p.revoting = false;  // quiz answers are final
+        if (const Json *ids = t->find("correct_option_ids"); ids && ids->isArray())
+            for (const Json &i : ids->arr) p.correct.push_back((int)i.asInt(-1));
+        else if (const Json *one = t->find("correct_option_id"))
+            if (one->asInt(-1) >= 0) p.correct.push_back((int)one->asInt());
+        p.explanation = formattedOrString(t->find("explanation"));
+    }
+    out = std::move(p);
+    return true;
+}
+
+bool parseChecklist(const Json &list, Message::Checklist &out) {
+    if (!list.isObject() || list.tdType() != "checklist") return false;
+    Message::Checklist c;
+    c.valid = true;
+    c.title = formattedOrString(list.find("title"));
+    if (const Json *ts = list.find("tasks"); ts && ts->isArray())
+        for (const Json &t : ts->arr) {
+            Message::ChecklistTask task;
+            task.id = (int32_t)fieldInt(t, "id");
+            task.text = formattedOrString(t.find("text"));
+            if (const Json *by = t.find("completed_by")) task.completedBy = senderIdOf(*by);
+            task.completionDate = (int32_t)fieldInt(t, "completion_date");
+            c.tasks.push_back(task);
+        }
+    c.canMarkDone = fieldBool(list, "can_mark_tasks_as_done");
+    c.canAddTasks = fieldBool(list, "can_add_tasks");
+    c.othersCanMarkDone = fieldBool(list, "others_can_mark_tasks_as_done");
+    out = std::move(c);
+    return true;
+}
+
+int Session::applyPollUpdate(const Json &poll) {
+    Message::Poll parsed;
+    if (!parsePoll(poll, parsed)) return 0;
+    int changed = 0;
+    for (Chat &c : chats_)
+        for (Message &m : c.messages)
+            if (m.poll.valid && m.poll.id == parsed.id) {
+                m.poll = parsed;
+                changed++;
+                bus_.publish(Event{EventType::MessageUpdated, c.id, m.id, 0, ""});
+            }
+    for (auto &kv : scheduled_)
+        for (Message &m : kv.second)
+            if (m.poll.valid && m.poll.id == parsed.id) {
+                m.poll = parsed;
+                changed++;
+            }
+    return changed;
+}
+
+Message *Session::findWindowMessage(int64_t chatId, int64_t messageId) {
+    Chat *c = findChat(chatId);
+    if (!c) return nullptr;
+    for (Message &m : c->messages)
+        if (m.id == messageId) return &m;
+    return nullptr;
+}
+
+bool Session::applyLocalPollVote(int64_t chatId, int64_t messageId,
+                                 const std::vector<int> &optionIds,
+                                 int64_t selfUserId) {
+    Message *m = findWindowMessage(chatId, messageId);
+    if (!m || !m->poll.valid || m->poll.closed) return false;
+    Message::Poll &p = m->poll;
+    bool hadVote = false;
+    for (auto &o : p.options) {
+        if (o.chosen) {
+            hadVote = true;
+            o.voterCount = std::max(0, o.voterCount - 1);
+        }
+        o.chosen = false;
+        o.beingChosen = false;
+    }
+    if (hadVote) p.totalVoters = std::max(0, p.totalVoters - 1);
+    for (int id : optionIds)
+        if (id >= 0 && id < (int)p.options.size()) {
+            p.options[id].chosen = true;
+            p.options[id].voterCount++;
+        }
+    if (!optionIds.empty()) p.totalVoters++;
+    auto self = std::find(p.recentVoters.begin(), p.recentVoters.end(), selfUserId);
+    if (!p.anonymous && selfUserId != 0) {
+        if (optionIds.empty() && self != p.recentVoters.end()) p.recentVoters.erase(self);
+        else if (!optionIds.empty() && self == p.recentVoters.end())
+            p.recentVoters.insert(p.recentVoters.begin(), selfUserId);
+    }
+    recountPoll(p);
+    bus_.publish(Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
+    return true;
+}
+
+bool Session::applyLocalPollClose(int64_t chatId, int64_t messageId) {
+    Message *m = findWindowMessage(chatId, messageId);
+    if (!m || !m->poll.valid) return false;
+    m->poll.closed = true;
+    bus_.publish(Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
+    return true;
+}
+
+bool Session::applyLocalChecklistToggle(int64_t chatId, int64_t messageId,
+                                        int32_t taskId, bool done,
+                                        int64_t selfUserId, int32_t now) {
+    Message *m = findWindowMessage(chatId, messageId);
+    if (!m || !m->checklist.valid) return false;
+    for (auto &t : m->checklist.tasks)
+        if (t.id == taskId) {
+            t.completedBy = done ? (selfUserId ? selfUserId : 1) : 0;
+            t.completionDate = done ? now : 0;
+            bus_.publish(Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
+            return true;
+        }
+    return false;
+}
+
+namespace {
+void sortScheduled(std::vector<Message> &v) {
+    std::stable_sort(v.begin(), v.end(), [](const Message &a, const Message &b) {
+        // Send-when-online messages go last; otherwise by send date.
+        if (a.sendWhenOnline != b.sendWhenOnline) return !a.sendWhenOnline;
+        if (a.scheduleDate != b.scheduleDate) return a.scheduleDate < b.scheduleDate;
+        return a.id < b.id;
+    });
+}
+}  // namespace
+
+const std::vector<Message> &Session::scheduledMessages(int64_t chatId) const {
+    static const std::vector<Message> empty;
+    auto it = scheduled_.find(chatId);
+    return it == scheduled_.end() ? empty : it->second;
+}
+
+void Session::setScheduledMessages(int64_t chatId, const Json &messages) {
+    std::vector<Message> out;
+    const Json *arr = messages.isArray() ? &messages : messages.find("messages");
+    if (arr && arr->isArray())
+        for (const Json &j : arr->arr) {
+            if (!j.isObject()) continue;
+            Message m = messageFromTl(j);
+            if (m.id == 0) continue;
+            if (m.chatId == 0) m.chatId = chatId;
+            m.scheduled = true;
+            out.push_back(std::move(m));
+        }
+    sortScheduled(out);
+    if (Chat *c = findChat(chatId)) c->hasScheduledMessages = !out.empty();
+    scheduled_[chatId] = std::move(out);
+}
+
+void Session::upsertScheduled(const Message &m) {
+    std::vector<Message> &v = scheduled_[m.chatId];
+    bool found = false;
+    for (Message &ex : v)
+        if (ex.id == m.id) {
+            ex = m;
+            found = true;
+        }
+    if (!found) v.push_back(m);
+    sortScheduled(v);
+    if (Chat *c = findChat(m.chatId)) c->hasScheduledMessages = true;
+}
+
+bool Session::removeScheduled(int64_t chatId, int64_t messageId) {
+    auto it = scheduled_.find(chatId);
+    if (it == scheduled_.end()) return false;
+    auto &v = it->second;
+    auto e = std::remove_if(v.begin(), v.end(),
+                            [&](const Message &m) { return m.id == messageId; });
+    if (e == v.end()) return false;
+    v.erase(e, v.end());
+    if (Chat *c = findChat(chatId)) c->hasScheduledMessages = !v.empty();
+    return true;
+}
+
+Message *Session::findScheduled(int64_t chatId, int64_t messageId) {
+    auto it = scheduled_.find(chatId);
+    if (it == scheduled_.end()) return nullptr;
+    for (Message &m : it->second)
+        if (m.id == messageId) return &m;
+    return nullptr;
+}
+
+void Session::setHasScheduledMessages(int64_t chatId, bool has) {
+    if (Chat *c = findChat(chatId)) c->hasScheduledMessages = has;
 }
 
 }  // namespace telim::data

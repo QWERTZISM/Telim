@@ -83,6 +83,8 @@ struct SendOptions {
     bool sendWhenOnline = false;  // messageSchedulingStateSendWhenOnline
     bool clearDraft = false;
     int64_t paidStarCount = 0;
+    // Batch 5: reply thread / comments (topic_id messageTopicThread).
+    int64_t threadId = 0;
 };
 
 // One item of an album send.

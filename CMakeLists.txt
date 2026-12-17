@@ -94,13 +94,14 @@ target_link_libraries(telim PRIVATE ZLIB::ZLIB)
 # Core-messaging sources (dialogs/history/chat_helpers/menu/PeerListBox).
 target_sources(telim PRIVATE
                src/ui/dialogs.cpp src/ui/chat_actions.cpp
-               src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp
+               src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                src/ui/chat_helpers.cpp
                src/ui/completion.cpp
                src/ui/menu.cpp
                src/ui/boxes/peer_list_box.cpp
                src/ui/stories_strip.cpp
-               src/ui/inspector.cpp)
+               src/ui/inspector.cpp
+               src/ui/sections.cpp)
 
 # Profiles + settings tranche (info panes, settings screens, profile
 # parsing, local settings store).
@@ -256,7 +257,7 @@ if(BUILD_TESTING)
     add_test(NAME login_shell COMMAND test_login_shell)
 
     add_executable(test_dialogs_history tests/test_dialogs_history.cpp
-                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp
+                   src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                    src/ui/menu.cpp src/ui/chat_helpers.cpp
                    src/ui/completion.cpp src/ui/inline_bots.cpp
                    src/ui/boxes/peer_list_box.cpp
@@ -395,7 +396,7 @@ if(BUILD_TESTING)
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
-                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
@@ -515,7 +516,7 @@ if(BUILD_TESTING)
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
-                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp
+                   src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
                    src/ui/chat_helpers.cpp src/ui/completion.cpp
                    src/ui/inline_bots.cpp src/ui/boxes/peer_list_box.cpp
@@ -672,7 +673,7 @@ if(BUILD_TESTING)
     add_executable(test_completion tests/test_completion.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp
@@ -684,6 +685,26 @@ if(BUILD_TESTING)
     target_link_libraries(test_completion PRIVATE cui::cui
                           ${FFMPEG_LIBRARIES})
     add_test(NAME completion COMMAND test_completion)
+
+    # Batch 5: polls / quizzes / checklists (parsing, vote logic, draft
+    # validation, request shapes), scheduled messages (store, labels,
+    # requests), pinned bar + list, reply threads / comments.
+    add_executable(test_polls_threads tests/test_polls_threads.cpp
+                   src/ui/sections.cpp
+                   src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_polls_threads PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_polls_threads PRIVATE -Wall -Wextra)
+    target_link_libraries(test_polls_threads PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    add_test(NAME polls_threads COMMAND test_polls_threads)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp
@@ -745,7 +766,7 @@ if(BUILD_TESTING)
     add_executable(test_boxes_a tests/test_boxes_a.cpp
                    src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
                    src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
-                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp src/ui/fluid/widgets.cpp

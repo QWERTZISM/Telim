@@ -46,6 +46,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -219,6 +220,22 @@ struct HistoryState {
     // Seconds since epoch override for the slow-mode clock (tests and
     // debug hooks); 0 = the real clock.
     double clockOverride = 0;
+    // ---- batch 5: polls, pinned list, threads
+    // Multiple-answer polls: options picked before "Vote" (per message).
+    std::map<int64_t, std::vector<int>> pollSelection;
+    // Quiz whose explanation is expanded (0 = none).
+    int64_t pollExplainId = 0;
+    // Every pinned message of the chat, newest first (searchChatMessages
+    // with searchMessagesFilterPinned), and the one the bar shows. A
+    // click on the bar jumps to it and moves to the next older pin.
+    std::vector<int64_t> pinnedIds;
+    std::vector<std::string> pinnedTexts;
+    int pinnedIndex = 0;
+    int64_t pinnedListExtra = 0;
+    bool canPin = false;  // the viewer may unpin (set per frame)
+    // Thread view: the root message (no comments entry on it) and the
+    // thread the list belongs to (0 = the chat itself).
+    int64_t threadRootId = 0;
 };
 
 // Pure draft helpers (testable without CUI). restoreDraftIntoState
@@ -331,6 +348,21 @@ struct HistoryAction {
     bool sendAsChosenIsChat = false;
     // A slow-mode send was refused locally (toast shown).
     bool slowModeRefused = false;
+    // ---- batch 5
+    // Poll vote (option ids; empty = retract), voters list, stop.
+    int64_t pollVoteMessageId = 0;
+    std::vector<int> pollVoteOptions;
+    int64_t pollVotersMessageId = 0;
+    int64_t pollStopMessageId = 0;
+    // Checklist task toggled.
+    int64_t checklistMessageId = 0;
+    int32_t checklistTaskId = 0;
+    bool checklistDone = false;
+    // "N comments" / "N replies" clicked: open the thread of this message.
+    int64_t openThreadMessageId = 0;
+    // Pinned bar: open the pinned list / unpin the shown message.
+    bool openPinnedList = false;
+    int64_t unpinBarMessageId = 0;
 };
 
 // Batch 3: the composer rights of a chat (composer::Rights) from the
@@ -360,5 +392,23 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
 // pinned message: clears the bar). Returns true when consumed.
 bool applyPinnedMessageResponse(HistoryState &state, int64_t chatId,
                                 const Json &frame);
+
+// Batch 5: the pinned-list response (foundChatMessages for
+// state.pinnedListExtra). Fills pinnedIds / pinnedTexts newest first and
+// keeps the bar on the same message when it is still pinned. Returns
+// true when consumed.
+bool applyPinnedListResponse(HistoryState &state, const Json &frame);
+// Pure bar helpers: replace the list (ids newest first), move to the
+// next older pin after a click (wrapping), drop one id after an unpin,
+// and the bar title ("Pinned message" / "Pinned message #2").
+void setPinnedList(HistoryState &state, const std::vector<int64_t> &ids,
+                   const std::vector<std::string> &texts);
+void pinnedCycleNext(HistoryState &state);
+void pinnedRemove(HistoryState &state, int64_t messageId);
+std::string pinnedTitle(const HistoryState &state);
+// Who may pin / unpin in a chat: private chats, Saved and bots always;
+// groups for admins or when the permissions allow it; channels for
+// admins.
+bool canPinIn(const data::Chat &chat);
 
 }  // namespace telim::history

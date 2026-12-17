@@ -218,7 +218,9 @@ struct Message {
     struct Media {
         std::string kind;  // "photo"|"video"|"document"|"audio"|"voice"|
                            // "animation"|"sticker"|"videoNote"|""
-        std::string caption;  // formatted caption text (no entities kept)
+        std::string caption;  // formatted caption text
+        // Batch 5: the caption's formatting (caption.entities).
+        std::vector<TextEntity> captionEntities;
         int32_t fileId = 0;   // TDLib file id (0 = none)
         std::string localPath;  // TDLib cache path once downloaded
         bool isLocal = false;   // fully downloaded locally
@@ -258,12 +260,76 @@ struct Message {
     // Album grouping (td_api.tl `message.media_album_id`): consecutive
     // messages with the same non-zero id render as one album bubble.
     int64_t mediaAlbumId = 0;
+    // ---- batch 5: polls, checklists, scheduling, threads
+    // messagePoll (td_api.tl `poll`): question, options with results,
+    // quiz answer + explanation. `valid` is false for other content.
+    struct PollOption {
+        std::string text;
+        int voterCount = 0;
+        int percent = 0;        // vote_percentage, 0-100
+        bool chosen = false;    // is_chosen
+        bool beingChosen = false;  // is_being_chosen (request pending)
+    };
+    struct Poll {
+        bool valid = false;
+        int64_t id = 0;
+        std::string question;
+        std::vector<PollOption> options;
+        int totalVoters = 0;
+        bool anonymous = true;
+        bool multiple = false;   // allows_multiple_answers
+        bool quiz = false;       // pollTypeQuiz
+        bool revoting = true;    // allows_revoting (true when absent)
+        std::vector<int> correct;  // quiz: correct option ids (0-based)
+        std::string explanation;   // quiz explanation text
+        bool closed = false;
+        bool canGetVoters = false;  // can_get_voters (non-anonymous)
+        int32_t closeDate = 0;
+        std::vector<int64_t> recentVoters;
+    };
+    Poll poll;
+    // messageChecklist (td_api.tl `checklist`).
+    struct ChecklistTask {
+        int32_t id = 0;
+        std::string text;
+        int64_t completedBy = 0;  // 0 = not done
+        int32_t completionDate = 0;
+        bool done() const { return completedBy != 0 || completionDate != 0; }
+    };
+    struct Checklist {
+        bool valid = false;
+        std::string title;
+        std::vector<ChecklistTask> tasks;
+        bool canMarkDone = false;   // can_mark_tasks_as_done
+        bool canAddTasks = false;
+        bool othersCanMarkDone = false;
+    };
+    Checklist checklist;
+    // message.scheduling_state: the message is in the chat's scheduled
+    // list, not its history.
+    bool scheduled = false;
+    int32_t scheduleDate = 0;      // messageSchedulingStateSendAtDate
+    bool sendWhenOnline = false;   // messageSchedulingStateSendWhenOnline
+    // Thread the message belongs to (message.topic_id messageTopicThread
+    // or the older message_thread_id field); 0 = none.
+    int64_t threadId = 0;
+    // interaction_info.reply_info: comments (channel posts with a
+    // discussion group) or replies (supergroup threads).
+    bool hasReplyInfo = false;
+    int replyCount = 0;
+    bool isChannelPost = false;
     bool hasMedia() const { return !media.kind.empty(); }
     bool isPhoto() const { return media.kind == "photo"; }
     bool isVideo() const { return media.kind == "video"; }
     bool isVoice() const { return media.kind == "voice"; }
     bool isAudio() const { return media.kind == "audio"; }
 };
+
+// Batch 5: parse a TDLib `poll` / `checklist` object. Both accept the
+// question/title as formattedText (current schema) or a plain string
+// (older schema). Return false when the object is not one.
+bool parsePoll(const Json &poll, Message::Poll &out);
+bool parseChecklist(const Json &checklist, Message::Checklist &out);
 
 struct Chat {
     int64_t id = 0;
@@ -356,6 +422,11 @@ struct Chat {
         std::string name;
     };
     std::vector<SendAs> sendAsOptions;
+    // Batch 5: chat.has_scheduled_messages / updateChatHasScheduledMessages
+    // (the header shows the scheduled entry), and the pin right from
+    // chat.permissions.can_pin_messages.
+    bool hasScheduledMessages = false;
+    bool canPinMessages = false;
     std::vector<Message> messages;  // oldest first, capped at kMaxMessages
 };
 
@@ -943,6 +1014,38 @@ public:
     // this; per-file access is fileProgress()).
     std::vector<FileProgress> allFileProgress() const;
 
+    // --- batch 5: polls, checklists, scheduled messages ----------------
+    // Parse one TDLib `message` (public form of messageFromTl, for the
+    // scheduled list and thread views).
+    Message parseMessage(const Json &m) { return messageFromTl(m); }
+    // updatePoll: refresh every loaded message (history, scheduled)
+    // carrying this poll id. Returns how many copies changed.
+    int applyPollUpdate(const Json &poll);
+    // Mock / optimistic vote: mark `optionIds` chosen on the message's
+    // poll (empty = retract) and recount. Returns false when the
+    // message or its poll is not loaded.
+    bool applyLocalPollVote(int64_t chatId, int64_t messageId,
+                            const std::vector<int> &optionIds,
+                            int64_t selfUserId);
+    bool applyLocalPollClose(int64_t chatId, int64_t messageId);
+    // Mock / optimistic checklist toggle.
+    bool applyLocalChecklistToggle(int64_t chatId, int64_t messageId,
+                                   int32_t taskId, bool done,
+                                   int64_t selfUserId, int32_t now);
+    // Scheduled messages per chat (getChatScheduledMessages, updates
+    // with a scheduling_state). Sorted by send date (when-online last).
+    const std::vector<Message> &scheduledMessages(int64_t chatId) const;
+    void setScheduledMessages(int64_t chatId, const Json &messages);
+    void upsertScheduled(const Message &m);
+    bool removeScheduled(int64_t chatId, int64_t messageId);
+    bool hasScheduledLoaded(int64_t chatId) const {
+        return scheduled_.count(chatId) != 0;
+    }
+    Message *findScheduled(int64_t chatId, int64_t messageId);
+    void setHasScheduledMessages(int64_t chatId, bool has);
+    // Window message lookup (mutable), or nullptr.
+    Message *findWindowMessage(int64_t chatId, int64_t messageId);
+
     // --- lifecycle -----------------------------------------------------
     void clear();  // logout / account switch: drop everything
 
@@ -968,6 +1071,7 @@ private:
     std::map<std::string, Json> options_;
     PremiumLimits limits_;
     std::map<int32_t, int64_t> sendingToTemp_;  // sending_id -> temp id
+    std::map<int64_t, std::vector<Message>> scheduled_;  // batch 5
     int64_t nextTempId_ = -1;
     std::map<int32_t, FileProgress> fileProgress_;
     // chatId -> tab -> messages (shared-media search results)

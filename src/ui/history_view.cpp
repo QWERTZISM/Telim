@@ -18,6 +18,7 @@
 #include "ui/fluid/theme.h"
 #include "ui/fluid_assets.h"
 #include "ui/menu.h"
+#include "ui/polls.h"
 #include "ui/rich_text.h"
 
 namespace telim::history {
@@ -63,7 +64,10 @@ struct Cmd {
 struct Hit {
     enum Kind {
         Bubble, Quote, Media, Voice, Download, Reaction, Keyboard, Retry,
-        Link, Spoiler  // batch 4: rich text (url in emoji, spoiler id in kbRow)
+        Link, Spoiler,  // batch 4: rich text (url in emoji, spoiler id in kbRow)
+        // batch 5: poll option (index in kbRow), poll footer action
+        // (name in emoji), checklist task (id in kbRow), comments entry
+        PollOption, PollAction, Task, Comments
     } kind = Bubble;
     cui_rect r{};
     int64_t messageId = 0;
@@ -175,7 +179,7 @@ struct Palette {
     bool dark = false;
     cui_color incoming, outgoing, incomingText, outgoingText, incomingMeta,
         outgoingMeta, line, accent, secondary, muted, surface, field, chat,
-        danger, selected, text, onAccent;
+        danger, selected, text, onAccent, online;
 };
 
 Palette paletteFor(bool dark) {
@@ -199,6 +203,7 @@ Palette paletteFor(bool dark) {
     c.selected = rgb(p.selected);
     c.text = rgb(p.text);
     c.onAccent = rgb(p.accentText);
+    c.online = rgb(p.online);
     return c;
 }
 
@@ -353,6 +358,36 @@ uint64_t rowSignature(const LayoutInput &in) {
             h = hl::hashMix(h, r.emoji);
             h = hl::hashMix(h, (int64_t)(r.count * 2 + (r.mine ? 1 : 0)));
         }
+        // Batch 5: poll results / selection, checklist state, threads.
+        if (m.poll.valid) {
+            h = hl::hashMix(h, m.poll.question);
+            h = hl::hashMix(h, (int64_t)m.poll.totalVoters * 4 +
+                                   (m.poll.closed ? 1 : 0) + (m.poll.quiz ? 2 : 0));
+            for (const auto &o : m.poll.options) {
+                h = hl::hashMix(h, o.text);
+                h = hl::hashMix(h, (int64_t)o.percent * 1000 + o.voterCount * 4 +
+                                       (o.chosen ? 1 : 0) + (o.beingChosen ? 2 : 0));
+            }
+            if (in.state) {
+                auto it = in.state->pollSelection.find(m.id);
+                if (it != in.state->pollSelection.end())
+                    for (int sel : it->second) h = hl::hashMix(h, (int64_t)sel + 97);
+                h = hl::hashMix(h, (int64_t)(in.state->pollExplainId == m.id));
+            }
+        }
+        if (m.checklist.valid) {
+            h = hl::hashMix(h, m.checklist.title);
+            for (const auto &t : m.checklist.tasks) {
+                h = hl::hashMix(h, t.text);
+                h = hl::hashMix(h, (int64_t)t.id * 2 + (t.done() ? 1 : 0));
+            }
+        }
+        h = hl::hashMix(h, (int64_t)m.replyCount * 2 + (m.hasReplyInfo ? 1 : 0));
+        if (in.state) h = hl::hashMix(h, (int64_t)(in.state->threadRootId == m.id));
+        for (const data::TextEntity &e : m.media.captionEntities) {
+            h = hl::hashMix(h, (int64_t)e.offset * 65536 + e.length);
+            h = hl::hashMix(h, e.type);
+        }
         h = hl::hashMix(h, m.replyMarkupJson);
         h = hl::hashMix(h, (int64_t)in.connected);
         h = hl::hashMix(h, (int64_t)m.media.isLocal);
@@ -366,6 +401,219 @@ uint64_t rowSignature(const LayoutInput &in) {
         }
     }
     return h;
+}
+
+// ---------------------------------------------------------------- batch 5
+// Poll block inside a bubble (question, type, options or results, the
+// footer action). Returns the new y.
+float layoutPoll(const LayoutInput &in, const data::Message &m, const Measure &M,
+                 const Palette &pal, float innerMax, float y, std::vector<Cmd> &inner,
+                 std::vector<Hit> &hits, float &contentW) {
+    const polls::Poll &p = m.poll;
+    const bool mine = m.mine;
+    const float w = std::min(innerMax, 330.0f);
+    cui_color textC = mine ? pal.outgoingText : pal.incomingText;
+    cui_color metaC = mine ? pal.outgoingMeta : pal.incomingMeta;
+    cui_color accentC = mine ? pal.outgoingText : pal.accent;
+    cui_color trackC = mine ? withAlpha(pal.outgoingText, 0.22f)
+                            : withAlpha(pal.accent, pal.dark ? 0.2f : 0.1f);
+    contentW = std::max(contentW, w);
+    // Question (wraps).
+    std::vector<std::string> q = hl::wrapText(p.question, w, [&](const std::string &s) {
+        return M.width(s, CUI_FONT_MEDIUM, kTextSize);
+    });
+    for (const std::string &ln : q) {
+        addText(inner, 0, y + 1, ln, CUI_FONT_MEDIUM, kTextSize, textC);
+        y += kLineH;
+    }
+    addText(inner, 0, y + 1, polls::typeLabel(p), CUI_FONT_BODY, 12, metaC);
+    y += 22;
+    const bool results = polls::showResults(p);
+    const std::vector<int> *sel = nullptr;
+    if (in.state) {
+        auto it = in.state->pollSelection.find(m.id);
+        if (it != in.state->pollSelection.end()) sel = &it->second;
+    }
+    for (int i = 0; i < (int)p.options.size(); i++) {
+        const auto &o = p.options[i];
+        if (!results) {
+            // Vote row: radio (single) or square (multiple) + text.
+            std::vector<std::string> lines = hl::wrapText(
+                o.text, w - 30, [&](const std::string &s) {
+                    return M.width(s, CUI_FONT_BODY, kTextSize);
+                });
+            float rh = std::max(36.0f, 16.0f + lines.size() * kLineH);
+            bool picked = sel && std::find(sel->begin(), sel->end(), i) != sel->end();
+            float cy = y + 18;
+            cui_color ring = mine ? withAlpha(pal.outgoingText, 0.8f) : pal.muted;
+            if (p.multiple) {
+                addRect(inner, cui_rect{0, cy - 9, 18, 18}, CUI_CORNERS(5),
+                        picked ? accentC : cui_color{}, picked ? cui_color{} : ring,
+                        picked ? 0 : 1.6f);
+                if (picked)
+                    addIcon(inner, cui_rect{0, cy - 9, 18, 18}, CUI_ICON_CHECK, 13,
+                            mine ? pal.outgoing : pal.onAccent);
+            } else {
+                addCircle(inner, 9, cy, 9, ring);
+                addCircle(inner, 9, cy, 7.4f, mine ? pal.outgoing : pal.incoming);
+                if (o.beingChosen) addCircle(inner, 9, cy, 4.5f, accentC);
+            }
+            for (size_t l = 0; l < lines.size(); l++)
+                addText(inner, 30, y + 8 + l * kLineH, lines[l], CUI_FONT_BODY, kTextSize,
+                        textC);
+            Hit h;
+            h.kind = Hit::PollOption;
+            h.r = cui_rect{0, y, w, rh};
+            h.messageId = m.id;
+            h.kbRow = i;
+            hits.push_back(h);
+            y += rh;
+            if (i + 1 < (int)p.options.size())
+                addRect(inner, cui_rect{30, y - 1, w - 30, 1}, CUI_CORNERS(0),
+                        mine ? withAlpha(pal.outgoingText, 0.18f) : pal.line);
+        } else {
+            // Result row: percentage, text, bar (+ mark).
+            char pc[8];
+            std::snprintf(pc, sizeof pc, "%d%%", o.percent);
+            polls::Mark mark = polls::optionMark(p, i);
+            addText(inner, 0, y + 4, pc, CUI_FONT_MEDIUM, 13, textC);
+            std::vector<std::string> lines = hl::wrapText(
+                o.text, w - 48, [&](const std::string &s) {
+                    return M.width(s, CUI_FONT_BODY, kTextSize);
+                });
+            for (size_t l = 0; l < lines.size(); l++)
+                addText(inner, 46, y + 3 + l * kLineH, lines[l], CUI_FONT_BODY, kTextSize,
+                        textC);
+            float by = y + 6 + lines.size() * kLineH;
+            cui_color barC = accentC;
+            if (mark == polls::Mark::Correct) barC = mine ? pal.outgoingText : pal.online;
+            if (mark == polls::Mark::Wrong) barC = mine ? rgb(0xFFC2CB) : pal.danger;
+            float frac = polls::barFraction(p, i);
+            float bw = w - 46;
+            addRect(inner, cui_rect{46, by, bw, 4}, CUI_CORNERS(2), trackC);
+            if (frac > 0)
+                addRect(inner, cui_rect{46, by, std::max(4.0f, bw * frac), 4},
+                        CUI_CORNERS(2), barC);
+            if (mark != polls::Mark::None) {
+                const char *ic = mark == polls::Mark::Wrong ? CUI_ICON_X : CUI_ICON_CHECK;
+                addCircle(inner, 36, by + 2, 7, barC);
+                addIcon(inner, cui_rect{30, by - 4, 12, 12}, ic, 10,
+                        mine ? pal.outgoing : (pal.dark ? pal.chat : rgb(0xFFFFFF)));
+            }
+            y = by + 12;
+        }
+    }
+    // Quiz explanation (after a wrong answer, or on demand).
+    bool explainable = p.quiz && results && !p.explanation.empty();
+    if (explainable && in.state && in.state->pollExplainId == m.id) {
+        y += 2;
+        std::vector<std::string> ex = hl::wrapText(
+            p.explanation, w - 20, [&](const std::string &s) {
+                return M.width(s, CUI_FONT_BODY, 13);
+            });
+        float eh = 12 + ex.size() * 18;
+        addRect(inner, cui_rect{0, y, w, eh}, CUI_CORNERS(8), trackC);
+        for (size_t l = 0; l < ex.size(); l++)
+            addText(inner, 10, y + 6 + l * 18, ex[l], CUI_FONT_BODY, 13, textC);
+        y += eh + 4;
+    }
+    // Footer: voters label left, one action right.
+    y += 4;
+    std::string label = polls::votersLabel(p);
+    addText(inner, 0, y + 4, label, CUI_FONT_BODY, 12, metaC);
+    std::string act, actId;
+    if (!results && p.multiple && !p.closed) {
+        act = "Vote";
+        actId = "vote";
+    } else if (polls::canViewVoters(p)) {
+        act = "View results";
+        actId = "voters";
+    } else if (explainable) {
+        act = in.state && in.state->pollExplainId == m.id ? "Hide explanation"
+                                                          : "Explanation";
+        actId = "explain";
+    }
+    if (!act.empty()) {
+        bool enabled = actId != "vote" || (sel && !sel->empty());
+        float aw = M.width(act, CUI_FONT_MEDIUM, 13);
+        cui_rect ar{w - aw - 8, y, aw + 8, 22};
+        addText(inner, ar.x + 4, y + 3, act, CUI_FONT_MEDIUM, 13,
+                enabled ? accentC : metaC);
+        if (enabled) {
+            Hit h;
+            h.kind = Hit::PollAction;
+            h.r = ar;
+            h.messageId = m.id;
+            h.emoji = actId;
+            hits.push_back(h);
+        }
+    }
+    y += 22;
+    return y;
+}
+
+// Checklist block: title, progress, task rows (toggle when allowed).
+float layoutChecklist(const LayoutInput &in, const data::Message &m,
+                      const Measure &M, const Palette &pal, float innerMax, float y,
+                      std::vector<Cmd> &inner, std::vector<Hit> &hits,
+                      float &contentW) {
+    (void)in;
+    const polls::Checklist &c = m.checklist;
+    const bool mine = m.mine;
+    const float w = std::min(innerMax, 330.0f);
+    cui_color textC = mine ? pal.outgoingText : pal.incomingText;
+    cui_color metaC = mine ? pal.outgoingMeta : pal.incomingMeta;
+    cui_color accentC = mine ? pal.outgoingText : pal.accent;
+    contentW = std::max(contentW, w);
+    std::vector<std::string> t = hl::wrapText(c.title, w, [&](const std::string &s) {
+        return M.width(s, CUI_FONT_MEDIUM, kTextSize);
+    });
+    for (const std::string &ln : t) {
+        addText(inner, 0, y + 1, ln, CUI_FONT_MEDIUM, kTextSize, textC);
+        y += kLineH;
+    }
+    int done = 0;
+    for (const auto &task : c.tasks) done += task.done() ? 1 : 0;
+    char prog[48];
+    std::snprintf(prog, sizeof prog, "Checklist · %d of %d done", done,
+                  (int)c.tasks.size());
+    addText(inner, 0, y + 1, prog, CUI_FONT_BODY, 12, metaC);
+    y += 24;
+    for (const auto &task : c.tasks) {
+        std::vector<std::string> lines = hl::wrapText(
+            task.text, w - 30, [&](const std::string &s) {
+                return M.width(s, CUI_FONT_BODY, kTextSize);
+            });
+        float rh = std::max(32.0f, 12.0f + lines.size() * kLineH);
+        float cy = y + 16;
+        cui_color ring = mine ? withAlpha(pal.outgoingText, 0.8f) : pal.muted;
+        bool d = task.done();
+        addRect(inner, cui_rect{0, cy - 9, 18, 18}, CUI_CORNERS(5),
+                d ? accentC : cui_color{}, d ? cui_color{} : ring, d ? 0 : 1.6f);
+        if (d)
+            addIcon(inner, cui_rect{0, cy - 9, 18, 18}, CUI_ICON_CHECK, 13,
+                    mine ? pal.outgoing : pal.onAccent);
+        for (size_t l = 0; l < lines.size(); l++) {
+            float lx = 30, ly = y + 6 + l * kLineH;
+            cui_color tc = d ? metaC : textC;
+            addText(inner, lx, ly, lines[l], CUI_FONT_BODY, kTextSize, tc);
+            if (d)
+                addRect(inner, cui_rect{lx, ly + kLineH * 0.5f,
+                                        M.width(lines[l], CUI_FONT_BODY, kTextSize), 1},
+                        CUI_CORNERS(0), tc);
+        }
+        if (c.canMarkDone) {
+            Hit h;
+            h.kind = Hit::Task;
+            h.r = cui_rect{0, y, w, rh};
+            h.messageId = m.id;
+            h.kbRow = task.id;
+            hits.push_back(h);
+        }
+        y += rh;
+    }
+    y += 4;
+    return y;
 }
 
 RowLayout layoutRow(const LayoutInput &in) {
@@ -604,6 +852,12 @@ RowLayout layoutRow(const LayoutInput &in) {
             y += 46;
             mediaOnly = bodyText.empty();
         }
+    } else if (m.poll.valid) {
+        y = layoutPoll(in, m, M, pal, innerMax, y, inner, innerHits, contentW);
+        mediaOnly = true;
+    } else if (m.checklist.valid) {
+        y = layoutChecklist(in, m, M, pal, innerMax, y, inner, innerHits, contentW);
+        mediaOnly = true;
     } else {
         bodyText = m.text;
     }
@@ -618,8 +872,13 @@ RowLayout layoutRow(const LayoutInput &in) {
     float lastLineW = 0;
     // Batch 4: formatted text (entities) goes through the rich layout;
     // plain text keeps the fast word-wrap path below.
-    const bool rich = !bodyText.empty() && bodyText == m.text &&
-                      !m.entities.empty();
+    // Batch 5: captions carry their own entities.
+    const bool captionBody = m.hasMedia() && !bodyText.empty() &&
+                             bodyText == m.media.caption;
+    const std::vector<data::TextEntity> &bodyEntities =
+        captionBody ? m.media.captionEntities : m.entities;
+    const bool rich = !bodyText.empty() && !bodyEntities.empty() &&
+                      (bodyText == m.text || captionBody);
     if (rich) {
         auto fontFor = [](uint32_t st) -> cui_font {
             if (st & (richtext::kCode | richtext::kPre)) return CUI_FONT_MONO;
@@ -633,7 +892,7 @@ RowLayout layoutRow(const LayoutInput &in) {
                                                              : kTextSize;
         };
         std::vector<richtext::Line> rl = richtext::layoutText(
-            bodyText, m.entities, innerMax,
+            bodyText, bodyEntities, innerMax,
             [&](const std::string &s, uint32_t st) {
                 return M.width(s, fontFor(st), sizeFor(st));
             });
@@ -783,10 +1042,38 @@ RowLayout layoutRow(const LayoutInput &in) {
         contentW = std::max(contentW, metaBlockW);
     }
     y += kBubblePadY - (inlineMeta ? 0 : 2);
+    // Batch 5: "N comments" (channel posts with a discussion group) /
+    // "N replies" (group messages with a reply thread) bar at the
+    // bottom of the bubble; not on the root of the open thread.
+    const bool commentsBar =
+        m.hasReplyInfo && m.id > 0 && !m.scheduled &&
+        (m.isChannelPost || m.replyCount > 0) &&
+        !(in.state && in.state->threadRootId == m.id);
+    float commentsY = 0;
+    if (commentsBar) {
+        contentW = std::max(contentW, std::min(innerMax, 220.0f));
+        commentsY = y;
+        y += 38;
+    }
     float bubbleW = std::max(contentW + 2 * kBubblePadX, 64.0f);
     bubbleW = std::min(bubbleW, maxW);
     float bubbleH = y;
     float innerW = bubbleW - 2 * kBubblePadX;
+    if (commentsBar) {
+        cui_color lc = mine ? withAlpha(pal.outgoingText, 0.25f) : pal.line;
+        addRect(inner, cui_rect{-kBubblePadX, commentsY, bubbleW, 1}, CUI_CORNERS(0), lc);
+        std::string label = hl::commentsLabel(m.replyCount, m.isChannelPost);
+        addIcon(inner, cui_rect{0, commentsY + 9, 20, 20}, CUI_ICON_MESSAGE_SQUARE, 16,
+                accentC);
+        addText(inner, 26, commentsY + 11, label, CUI_FONT_MEDIUM, 13, accentC);
+        addIcon(inner, cui_rect{innerW - 18, commentsY + 9, 20, 20},
+                CUI_ICON_CHEVRON_RIGHT, 16, accentC);
+        Hit h;
+        h.kind = Hit::Comments;
+        h.r = cui_rect{-kBubblePadX, commentsY, bubbleW, 38};
+        h.messageId = m.id;
+        innerHits.push_back(h);
+    }
     // Meta position (right-aligned inside the bubble).
     float metaX = innerW - metaBlockW;
     addText(inner, metaX, metaY, meta, CUI_FONT_BODY, kMetaSize, metaC);
@@ -1365,6 +1652,47 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                     case Hit::Spoiler:
                         state.view.revealedSpoilers.emplace_back(h.messageId, h.kbRow);
                         break;
+                    case Hit::PollOption: {
+                        const data::Message *pm = findMessageInWindow(chat, h.messageId);
+                        if (!pm || !polls::canVote(pm->poll)) break;
+                        if (pm->poll.multiple) {
+                            auto &sel = state.pollSelection[pm->id];
+                            sel = polls::toggleSelection(sel, h.kbRow, true);
+                        } else {
+                            action.pollVoteMessageId = pm->id;
+                            action.pollVoteOptions = {h.kbRow};
+                        }
+                        break;
+                    }
+                    case Hit::PollAction:
+                        if (h.emoji == "vote") {
+                            auto it = state.pollSelection.find(h.messageId);
+                            if (it != state.pollSelection.end() && !it->second.empty()) {
+                                action.pollVoteMessageId = h.messageId;
+                                action.pollVoteOptions = it->second;
+                                state.pollSelection.erase(it);
+                            }
+                        } else if (h.emoji == "voters") {
+                            action.pollVotersMessageId = h.messageId;
+                        } else if (h.emoji == "explain") {
+                            state.pollExplainId =
+                                state.pollExplainId == h.messageId ? 0 : h.messageId;
+                        }
+                        break;
+                    case Hit::Task: {
+                        const data::Message *tm = findMessageInWindow(chat, h.messageId);
+                        if (!tm) break;
+                        for (const auto &t : tm->checklist.tasks)
+                            if (t.id == h.kbRow) {
+                                action.checklistMessageId = tm->id;
+                                action.checklistTaskId = t.id;
+                                action.checklistDone = !t.done();
+                            }
+                        break;
+                    }
+                    case Hit::Comments:
+                        action.openThreadMessageId = h.messageId;
+                        break;
                     case Hit::Bubble:
                         // Ctrl+click starts / extends a selection.
                         if (cui_key_mods(ui) & CUI_MOD_PRIMARY)
@@ -1563,10 +1891,14 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
 // ---------------------------------------------------------------- pinned strip
 namespace {
 struct PinPaint {
-    char title[16];
+    char title[32];
     char text[160];
     bool dark;
     bool hoverPin;
+    bool hoverList;
+    bool showList;
+    int count;   // pins (segments on the accent edge)
+    int index;   // shown pin, 0 = newest
     cui_texture pinTex;  // pack "pin" icon (0 = glyph fallback)
 };
 void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
@@ -1574,8 +1906,23 @@ void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
     const fluid::FluidPalette &fp = fluid::fluid_palette(p->dark);
     cui_draw_rect(ui, r, CUI_CORNERS(0), rgb(fp.surface));
     cui_draw_rect(ui, cui_rect{r.x, r.y + r.h - 1, r.w, 1}, CUI_CORNERS(0), rgb(fp.line));
-    cui_draw_rect(ui, cui_rect{r.x + 18, r.y + 12, 3, r.h - 24}, CUI_CORNERS(1.5f),
-                  rgb(fp.accent));
+    // Accent edge; with several pins it splits into up to four
+    // segments, the shown pin's segment solid (newest at the bottom).
+    float ex = r.x + 18, ey = r.y + 12, eh = r.h - 24;
+    int segs = std::min(std::max(p->count, 1), 4);
+    if (segs <= 1) {
+        cui_draw_rect(ui, cui_rect{ex, ey, 3, eh}, CUI_CORNERS(1.5f), rgb(fp.accent));
+    } else {
+        float gap = 2, sh = (eh - gap * (segs - 1)) / segs;
+        // Window of four around the shown pin.
+        int first = std::clamp(p->index - 1, 0, std::max(0, p->count - segs));
+        for (int i = 0; i < segs; i++) {
+            int pin = first + i;  // 0 newest
+            float sy = ey + eh - (i + 1) * sh - i * gap;
+            cui_color c = pin == p->index ? rgb(fp.accent) : cui_alpha(rgb(fp.accent), 0.3f);
+            cui_draw_rect(ui, cui_rect{ex, sy, 3, sh}, CUI_CORNERS(1.5f), c);
+        }
+    }
     cui_draw_text(ui, CUI_FONT_MEDIUM, 13, cui_vec2{r.x + 30, r.y + 10}, rgb(fp.accent),
                   p->title, (int)std::strlen(p->title));
     cui_draw_text(ui, CUI_FONT_BODY, 13, cui_vec2{r.x + 30, r.y + 28}, rgb(fp.secondary),
@@ -1583,6 +1930,11 @@ void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
     cui_rect pin{r.x + r.w - 48, r.y + 6, 40, 40};
     if (p->hoverPin)
         cui_draw_rect(ui, pin, CUI_CORNERS(10), rgb(fp.hover));
+    if (p->showList) {
+        cui_rect lr{r.x + r.w - 92, r.y + 6, 40, 40};
+        if (p->hoverList) cui_draw_rect(ui, lr, CUI_CORNERS(10), rgb(fp.hover));
+        cui_draw_icon(ui, CUI_ICON_LIST, lr, 18, rgb(fp.muted));
+    }
     // The design's pin glyph comes from the icon pack; CUI has no pin
     // icon, so the map pin is only the fallback.
     if (p->pinTex)
@@ -1594,32 +1946,44 @@ void paintPinned(cui_ctx *ui, cui_rect r, void *user) {
 }
 }  // namespace
 
-void drawPinnedStrip(cui_ctx *ui, HistoryState &state) {
+void drawPinnedStrip(cui_ctx *ui, HistoryState &state, HistoryAction *action) {
     if (state.pinnedMessageId == 0 || state.pinnedText.empty() ||
         state.pinnedBarDismissed)
         return;
     PinPaint p{};
-    std::snprintf(p.title, sizeof p.title, "%s", "Pinned message");
+    std::snprintf(p.title, sizeof p.title, "%s", pinnedTitle(state).c_str());
+    p.count = std::max(1, (int)state.pinnedIds.size());
+    p.index = state.pinnedIds.empty() ? 0 : state.pinnedIndex;
+    p.showList = action && state.pinnedIds.size() > 1;
     std::string t = state.pinnedText;
     for (char &ch : t)
         if (ch == '\n') ch = ' ';
     Measure M{ui};
     cui_rect prev = cui_get_rect(ui, cui_make_id(ui, "history-pinned"));
-    float maxW = std::max(80.0f, prev.w - 30 - 64);
+    float maxW = std::max(80.0f, prev.w - 30 - (p.showList ? 108 : 64));
     t = ellipsize(M, t, CUI_FONT_BODY, 13, maxW);
     std::snprintf(p.text, sizeof p.text, "%s", t.c_str());
     p.dark = telim::fluid_assets::dark_theme(ui);
     p.pinTex = telim::fluid_assets::icon_texture(ui, "pin", p.dark);
     cui_vec2 mp = cui_mouse_pos(ui);
     cui_rect pin{prev.x + prev.w - 48, prev.y + 6, 40, 40};
+    cui_rect list{prev.x + prev.w - 92, prev.y + 6, 40, 40};
     p.hoverPin = inRect(pin, mp.x, mp.y);
+    p.hoverList = p.showList && inRect(list, mp.x, mp.y);
     cui_canvas_result res = cui_canvas(ui, "history-pinned", CUI_FILL, CUI_PX(53),
                                        paintPinned, &p, sizeof p);
     if (res.clicked) {
-        if (p.hoverPin)
-            state.pinnedBarDismissed = true;
-        else
+        if (p.hoverPin) {
+            if (action && state.canPin)
+                action->unpinBarMessageId = state.pinnedMessageId;
+            else
+                state.pinnedBarDismissed = true;
+        } else if (p.hoverList) {
+            action->openPinnedList = true;
+        } else {
             hl::requestJump(state.jump, state.pinnedMessageId, cui_time(ui));
+            pinnedCycleNext(state);
+        }
     }
 }
 
