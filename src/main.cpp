@@ -33,6 +33,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,6 +84,8 @@
 #include "ui/media_viewer.h"
 #include "ui/chat_actions.h"
 #include "ui/menu.h"
+#include "ui/composer.h"
+#include "media/voice_recorder.h"
 #include "ui/news.h"
 #include "ui/passport.h"
 #include "ui/payments.h"
@@ -538,6 +541,22 @@ void seedMockData() {
                           mockDate(sun, 9, 0), ""),
                   mockMsg(2, "Full album drops Friday", false,
                           mockDate(sun, 9, 1), "") });
+    // Batch 3 composer states in mock mode: the Music Channel is a
+    // channel the user follows without posting rights (Mute / Unmute
+    // bar), and Design Team offers a send-as choice (yourself or the
+    // user's channel).
+    if (telim::data::Chat *mc = g_session.chat(-9)) mc->memberStatus = 1;
+    if (telim::data::Chat *dt = g_session.chat(-6)) {
+        dt->memberStatus = 1;
+        telim::data::Chat::SendAs me;
+        me.id = 0;
+        me.name = "You";
+        telim::data::Chat::SendAs ch;
+        ch.id = -9001;
+        ch.isChat = true;
+        ch.name = "Telim Dev Notes";
+        dt->sendAsOptions = {me, ch};
+    }
     addMockChat(-10, "Dave", "Chat", "last seen 2 hours ago", 2, false, false,
                 { mockMsg(1, "Call me when you're free", false,
                           mockDate(sun, 10, 0), ""),
@@ -2302,10 +2321,18 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
                     int64_t replyToId,
                     const telim::SendOptions &extra = telim::SendOptions()) {
     if (text.empty() || chatId == 0) return;
+    // Batch 3: composer markup (**bold**, __italic__, ...) becomes
+    // formattedText entities; unformatted text keeps the plain path.
+    telim::composer::FormattedText ft = telim::composer::parseMarkup(text);
+    if (ft.text.empty()) return;
     if (!g_mock) {
         telim::SendOptions opts = extra;
         opts.replyToMessageId = replyToId;
-        g_api.sendText(chatId, text, opts);
+        if (ft.entities.empty())
+            g_api.sendText(chatId, text, opts);
+        else
+            g_api.sendFormattedText(chatId, ft.text,
+                                    telim::composer::formattedTextJson(ft), opts);
         return;
     }
     // Mock mode cannot schedule or send silently: scheduling needs the
@@ -2317,12 +2344,223 @@ void sendTextOrMock(int64_t chatId, const std::string &text,
     }
     telim::data::Message m;
     m.id = nextMockMsgId();
-    m.text = text;
+    m.text = ft.text;
     m.mine = true;
     m.date = (int64_t)std::time(nullptr);
     m.status = telim::data::Message::Status::Sent;
     m.replyToId = replyToId;
     g_session.addMessage(chatId, m);
+}
+
+// ---- batch 3: voice recording, send-as, disabled-bar actions, paste ----
+telim::media::VoiceRecorder g_voice;
+bool g_voiceSynthetic = false;   // mock: no microphone -> test tone
+double g_voiceSynthFed = 0;      // seconds of tone fed so far
+std::string g_debugComposer;     // TELIM_DEBUG_COMPOSER (mock)
+std::string g_debugSearch;       // TELIM_DEBUG_SEARCH (mock)
+int g_debugComposerFrames = 0;
+std::set<int64_t> g_sendAsRequested;
+
+std::string voiceNotePath() {
+    const char *home = std::getenv("HOME");
+    std::string dir = std::string(home ? home : "/tmp") + "/.cache/telim/voice";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir + "/voice-" + std::to_string((long long)std::time(nullptr)) +
+           ".ogg";
+}
+
+// Mock-mode tone while "recording" without a microphone: a 220 Hz tone
+// whose loudness swells, so the waveform has a shape.
+void feedSyntheticVoice(double elapsed) {
+    const int rate = telim::media::kVoiceSampleRate;
+    if (elapsed <= g_voiceSynthFed) return;
+    size_t from = (size_t)(g_voiceSynthFed * rate);
+    size_t to = (size_t)(elapsed * rate);
+    std::vector<int16_t> pcm(to - from);
+    for (size_t i = 0; i < pcm.size(); i++) {
+        double t = (double)(from + i) / rate;
+        double env = 0.25 + 0.7 * std::fabs(std::sin(t * 2.3));
+        pcm[i] = (int16_t)(12000 * env * std::sin(2 * M_PI * 220 * t));
+    }
+    g_voice.feedForTest(pcm);
+    g_voiceSynthFed = elapsed;
+}
+
+// Per frame, before drawHistory: feed the recorder's clock and levels
+// into the composer, and handle a capture failure honestly.
+void pumpVoiceRecorder(cui_ctx *ui) {
+    auto &st = g_historyState;
+    if (st.rec.state == telim::composer::RecState::Idle) {
+        st.recElapsed = 0;
+        st.recLevels.clear();
+        return;
+    }
+    double now = cui_time(ui);
+    double elapsed = now - st.rec.startedAt;
+    if (g_voice.failed() && !g_voiceSynthetic) {
+        std::string err = g_voice.error();
+        if (g_mock) {
+            g_voiceSynthetic = true;
+            g_voiceSynthFed = 0;
+            g_voice.useTestFeed();
+            std::string msg = err + " — mock mode records a test tone";
+            cui_toast_ex(ui, msg.c_str(), nullptr);
+        } else {
+            g_voice.cancel();
+            st.rec = telim::composer::RecordGesture{};
+            cui_toast_ex(ui, err.c_str(), nullptr);
+            return;
+        }
+    }
+    if (g_voiceSynthetic) feedSyntheticVoice(elapsed);
+    st.recElapsed = elapsed;
+    st.recLevels = g_voice.levels();
+}
+
+void executeComposerActions(cui_ctx *ui, const telim::data::Chat &chat,
+                            const telim::history::HistoryAction &action) {
+    if (action.voiceStart) {
+        g_voiceSynthetic = false;
+        g_voiceSynthFed = 0;
+        g_voice.start(cui_time(ui));
+    }
+    if (action.voiceCancel) {
+        g_voice.cancel();
+        g_voiceSynthetic = false;
+        if (action.voiceCancelReason == "too short")
+            cui_toast_ex(ui, "Hold the mic to record a voice message", nullptr);
+        else if (action.voiceCancelReason == "not allowed here")
+            cui_toast_ex(ui, "Voice messages are not allowed here", nullptr);
+    }
+    if (action.voiceSend) {
+        telim::media::VoiceRecorder::Result r = g_voice.finish(voiceNotePath());
+        g_voiceSynthetic = false;
+        if (!r.ok) {
+            cui_toast_ex(ui, r.error.c_str(), nullptr);
+        } else if (!g_mock) {
+            telim::SendOptions opts;
+            opts.replyToMessageId = g_historyState.replyToId;
+            g_api.sendVoiceNote(chat.id, r.path, r.durationSeconds,
+                                telim::composer::packWaveform5(r.waveform), opts);
+            g_historyState.replyToId = 0;
+        } else {
+            telim::data::Message m = mockMediaMsg(
+                nextMockMsgId(), "voice", "messageVoiceNote", r.path, true,
+                (int64_t)std::time(nullptr), "", 0, 0, r.durationSeconds, "",
+                "audio/ogg");
+            m.media.waveform = r.waveform;  // mock keeps raw 0..31 samples
+            m.replyToId = g_historyState.replyToId;
+            g_session.addMessage(chat.id, m);
+            g_historyState.replyToId = 0;
+        }
+    }
+    if (!action.pastedFiles.empty()) {
+        // Pasted files open the send box (compressed / as file there).
+        if (!g_sendFiles.open || g_sendFiles.chatId != chat.id) {
+            g_sendFiles = telim::completion::SendFilesState{};
+            g_sendFiles.open = true;
+            g_sendFiles.chatId = chat.id;
+            g_sendFiles.replyToId = g_historyState.replyToId;
+        }
+        bool allImages = true;
+        for (const std::string &p : action.pastedFiles) {
+            telim::completion::sendFilesAdd(g_sendFiles, p);
+            allImages = allImages && telim::composer::looksLikeImagePath(p);
+        }
+        g_sendFiles.asDocuments = !allImages;
+    }
+    if (!action.barAction.empty()) {
+        telim::data::Chat *c = g_session.chat(chat.id);
+        if (action.barAction == "Join") {
+            if (g_mock) {
+                if (c) c->memberStatus = 1;
+            } else {
+                g_api.joinChat(chat.id);
+            }
+        } else {
+            bool muted = chat.mute == telim::data::Chat::Mute::Muted;
+            if (!g_mock) g_api.setChatMute(chat.id, muted ? 0 : -1);
+            if (c)
+                c->mute = muted ? telim::data::Chat::Mute::Unmuted
+                                : telim::data::Chat::Mute::Muted;
+        }
+    }
+    if (action.sendAsChosen) {
+        if (!g_mock)
+            g_api.setChatMessageSender(chat.id, action.sendAsChosenId,
+                                       action.sendAsChosenIsChat);
+        if (telim::data::Chat *c = g_session.chat(chat.id)) {
+            c->sendAsId = action.sendAsChosenId;
+            c->sendAsIsChat = action.sendAsChosenIsChat;
+        }
+    }
+    // Send-as choices: asked once per group/channel in live mode.
+    if (!g_mock && (chat.kind == "Group" || chat.kind == "Channel") &&
+        g_sendAsRequested.insert(chat.id).second)
+        g_api.getChatAvailableMessageSenders(chat.id);
+}
+
+// TELIM_DEBUG_COMPOSER / TELIM_DEBUG_SEARCH (mock only): put the
+// composer or the in-chat search into one state for screenshots.
+void applyComposerDebug(cui_ctx *ui, const telim::data::Chat &chat) {
+    if (g_debugComposer.empty() && g_debugSearch.empty()) return;
+    if (g_debugComposerFrames < 6) cui_request_redraw(ui);
+    if (++g_debugComposerFrames != 4) return;
+    auto &st = g_historyState;
+    telim::data::Chat *c = g_session.chat(chat.id);
+    const std::string &d = g_debugComposer;
+    auto setDraft = [&](const char *t) {
+        std::snprintf(st.draftBuf, sizeof st.draftBuf, "%s", t);
+        st.focusComposer = true;
+    };
+    if (d == "text") {
+        setDraft("Sounds great, see you on Friday!");
+    } else if (d == "multiline") {
+        setDraft("Packing list for Barcelona:\n- passport and tickets\n"
+                 "- sunscreen\n- the good camera\n- comfortable shoes for "
+                 "the old town walk on Saturday morning");
+    } else if (d == "format") {
+        setDraft("**Tickets** are __booked__ — ~~maybe~~ ++definitely++ "
+                 "`gate B12`, ||surprise dinner|| and the "
+                 "[itinerary](https://example.org/trip)");
+    } else if (d == "recording" || d == "locked") {
+        st.rec = telim::composer::RecordGesture{};
+        st.rec.state = d == "locked" ? telim::composer::RecState::Locked
+                                     : telim::composer::RecState::Recording;
+        st.rec.startedAt = cui_time(ui) - 7.4;
+        st.rec.startX = 10000;  // pointer far away: no move/cancel
+        st.rec.startY = 10000;
+        g_voiceSynthetic = true;
+        g_voiceSynthFed = 0;
+        feedSyntheticVoice(7.4);
+        if (d == "recording") st.prevMouseDown = true;
+    } else if (c && d == "slowmode") {
+        c->slowModeDelay = 60;
+        c->slowModeExpiresAt = (double)std::time(nullptr) + 42;
+        c->memberStatus = 1;
+        setDraft("One more photo from the beach");
+    } else if (c && d == "norights") {
+        c->canSendBasic = false;
+        c->memberStatus = 1;
+    } else if (c && d == "restricted") {
+        c->memberStatus = 5;
+        c->memberCanSendBasic = false;
+        c->restrictedUntil = (int64_t)std::time(nullptr) + 3 * 3600;
+    } else if (c && d == "join") {
+        c->memberStatus = 4;
+    } else if (c && d == "sendas") {
+        cui_popover_open(ui, "composer-send-as");
+    }
+    if (!g_debugSearch.empty()) {
+        st.search.active = true;
+        std::snprintf(st.search.query, sizeof st.search.query, "%s",
+                      g_debugSearch.c_str());
+        st.search.results =
+            telim::completion::searchInWindowFrom(chat, g_debugSearch, 0);
+        st.search.selected = st.search.results.empty() ? -1 : 0;
+        if (st.search.results.size() > 1) st.search.selected = 1;
+    }
 }
 
 void openReportPhotoBox(int64_t chatId);  // defined below (boxes tail-A)
@@ -4030,6 +4268,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
             g_historyState.jumpToMessageId = 0;
         }
     }
+    bo.selected = false;  // only the search button shows the open state
     bo.tooltip = "Voice call (P3)";
     if (telim::fluid_assets::icon_button(ui, "phone", CUI_ICON_PHONE,
                                          telim::fluid_assets::dark_theme(ui),
@@ -4203,9 +4442,12 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
                 g_historyState.view.anchor.key = g_historyState.view.list.keys().front();
         }
     }
+    if (g_mock) applyComposerDebug(ui, chat);
+    pumpVoiceRecorder(ui);
     telim::history::HistoryAction action = telim::history::drawHistory(
         ui, g_session, chat.id, g_historyState, g_api);
     executeHistoryCoreActions(ui, chat.id, action);
+    executeComposerActions(ui, chat, action);
     // GIF tab live drive (completion tranche): resolve the GIF search
     // bot once (option -> searchPublicChat), then issue debounced
     // inline queries for the picker search text. Mock mode seeds rows
@@ -5723,7 +5965,10 @@ void frame(cui_ctx *ui, void *) {
     }
     FluidShell shell = fluid::fluid_shell(vp.x, g_fluid.inspectorOpen);
     syncSplitRatios(vp.x, shell);
-    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K)) g_focusSearch = true;
+    // Ctrl+K in the focused composer is the link shortcut (batch 3).
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K) &&
+        !g_historyState.composerFocused)
+        g_focusSearch = true;
 
     cui_box root{};
     root.width = CUI_FILL;
@@ -6569,6 +6814,10 @@ int main(int argc, char **argv) {
     if (g_mock) {
         if (const char *hc = std::getenv("TELIM_DEBUG_HISTORY_CORE"))
             g_debugHistoryCore = hc;
+        if (const char *dc = std::getenv("TELIM_DEBUG_COMPOSER"))
+            g_debugComposer = dc;
+        if (const char *ds = std::getenv("TELIM_DEBUG_SEARCH"))
+            g_debugSearch = ds;
     }
     // Completion tranche dev override (mock mode only):
     // TELIM_DEBUG_COMPLETION=search|react|schedule|mute|sendfiles|

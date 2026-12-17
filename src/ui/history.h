@@ -57,6 +57,7 @@
 #include "json.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
+#include "ui/composer.h"
 #include "ui/history_list.h"
 
 namespace telim::history {
@@ -203,6 +204,18 @@ struct HistoryState {
     // the Session Local draft (saveDraftFromState is skipped), so
     // cancel restores exactly this text — not the edited text.
     std::string preEditDraft;
+    // ---- batch 3: Fluid composer, voice recording, send-as, search
+    composer::RecordGesture rec;      // mic hold / lock / cancel gesture
+    double recElapsed = 0;            // seconds, fed by main.cpp (recorder)
+    std::vector<float> recLevels;     // live levels, fed by main.cpp
+    bool prevMouseDown = false;       // press-edge detection for the mic
+    bool composerFocused = false;     // the field had focus last frame
+    bool focusComposer = false;       // focus the field next frame
+    int composerFocusGen = 0;         // re-keys the field so autofocus lands
+    bool sendAsOpen = false;
+    // Seconds since epoch override for the slow-mode clock (tests and
+    // debug hooks); 0 = the real clock.
+    double clockOverride = 0;
 };
 
 // Pure draft helpers (testable without CUI). restoreDraftIntoState
@@ -293,7 +306,30 @@ struct HistoryAction {
     // Edit of a media message: the composer text is the new caption
     // (editMessageCaption) instead of the message text.
     bool sendIsCaptionEdit = false;
+    // ---- batch 3
+    // sendText carries composer markup; main.cpp parses it
+    // (composer::parseMarkup) and sends entities when there are any.
+    // Voice recording: start / stop-and-send / stop-and-discard.
+    bool voiceStart = false;
+    bool voiceSend = false;
+    bool voiceCancel = false;
+    std::string voiceCancelReason;
+    // Files pasted from the clipboard (paths): main.cpp opens the
+    // send-files box with them (compressed / as file choice there).
+    std::vector<std::string> pastedFiles;
+    // Disabled-composer bar button: "Join", "Mute" or "Unmute".
+    std::string barAction;
+    // Send-as identity picked in the composer.
+    bool sendAsChosen = false;
+    int64_t sendAsChosenId = 0;
+    bool sendAsChosenIsChat = false;
+    // A slow-mode send was refused locally (toast shown).
+    bool slowModeRefused = false;
 };
+
+// Batch 3: the composer rights of a chat (composer::Rights) from the
+// model fields; the channel mute bar reads the chat's mute state.
+composer::Rights rightsFor(const data::Chat &chat);
 
 // Draw the message list + composer for one chat: pinned-message bar at
 // the top (wired from ApiWrap::getChatPinnedMessage where data exists;

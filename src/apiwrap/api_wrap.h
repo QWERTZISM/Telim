@@ -385,6 +385,27 @@ public:
     int64_t sendFile(int64_t chatId, const std::string &path,
                      const std::string &caption, bool isPhoto,
                      const SendOptions &opts = SendOptions());
+    // Batch 3: text with entities. `formatted` is a td_api formattedText
+    // object (composer::formattedTextJson); the echo shows `plain`.
+    int64_t sendFormattedText(int64_t chatId, const std::string &plain,
+                              const Json &formatted,
+                              const SendOptions &opts = SendOptions());
+    // Batch 3: voice note (inputMessageVoiceNote: OGG/Opus file,
+    // duration in seconds, waveform = 5-bit packed bytes, sent base64).
+    int64_t sendVoiceNote(int64_t chatId, const std::string &path,
+                          int durationSeconds,
+                          const std::vector<uint8_t> &packedWaveform,
+                          const SendOptions &opts = SendOptions());
+    // Batch 3: send-as identities (getChatAvailableMessageSenders ->
+    // chatMessageSenders) and the choice (setChatMessageSender).
+    int64_t getChatAvailableMessageSenders(int64_t chatId);
+    int64_t setChatMessageSender(int64_t chatId, int64_t senderId,
+                                 bool senderIsChat);
+    // Batch 3: in-chat search with an optional from-user filter
+    // (senderUserId 0 = anyone).
+    int64_t searchChatMessagesFrom(int64_t chatId, const std::string &query,
+                                   int64_t senderUserId,
+                                   int64_t fromMessageId, int limit);
     // Two-phase album: prepare all items, then ONE sendMessageAlbum.
     // Returns 0 and fails all echoes when preparation fails.
     int64_t sendAlbum(int64_t chatId,

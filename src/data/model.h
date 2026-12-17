@@ -308,6 +308,30 @@ struct Chat {
     int64_t muteUntil = 0;  // unix seconds; 0 = forever while Muted
     bool storiesMuted = false;  // stories have their own mute flag
     std::string cloudDraftText;  // rendered cloud-draft preview text
+    // Batch 3 — composer rights (who may write here). From the TDLib
+    // `chat` (permissions, message_sender_id, type ids), updateSupergroup
+    // / updateBasicGroup (member status) and updateSupergroupFullInfo
+    // (slow mode). memberStatus is a composer::Member value (0 Unknown).
+    bool canSendBasic = true;        // chat.permissions.can_send_basic_messages
+    int64_t supergroupId = 0;
+    int64_t basicGroupId = 0;
+    int memberStatus = 0;
+    bool canPostMessages = false;    // channel admin right
+    bool memberCanSendBasic = true;  // chatMemberStatusRestricted
+    int64_t restrictedUntil = 0;     // unix seconds, 0 = forever
+    int slowModeDelay = 0;           // seconds
+    double slowModeExpiresAt = 0;    // unix seconds
+    // Send-as identity (chat.message_sender_id) and the choices
+    // (getChatAvailableMessageSenders). Empty choices = no picker.
+    int64_t sendAsId = 0;
+    bool sendAsIsChat = false;
+    struct SendAs {
+        int64_t id = 0;
+        bool isChat = false;
+        bool needsPremium = false;
+        std::string name;
+    };
+    std::vector<SendAs> sendAsOptions;
     std::vector<Message> messages;  // oldest first, capped at kMaxMessages
 };
 
@@ -678,6 +702,14 @@ public:
         int64_t tempId = 0;
         int32_t sendingId = 0;
     };
+    // Batch 3: composer rights updates (see Chat). Each returns true
+    // when it changed a chat.
+    bool applyChatPermissions(int64_t chatId, const Json &permissions);
+    bool applyChatMessageSender(int64_t chatId, const Json &sender);
+    bool applySupergroup(const Json &supergroup);
+    bool applyBasicGroup(const Json &basicGroup);
+    bool applySupergroupFullInfo(int64_t supergroupId, const Json &info);
+    bool applyChatMessageSenders(int64_t chatId, const Json &senders);
     LocalEcho insertLocalMessage(int64_t chatId, const std::string &text,
                                  const std::string &kind = "Text");
     // Album support: adopt the temporary server ids of a

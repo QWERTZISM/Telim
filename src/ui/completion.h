@@ -99,7 +99,40 @@ struct ChatSearchState {
     bool live = false;
     int64_t pendingExtra = 0;
     std::string lastRequestedQuery;
+    // Batch 3: server total (foundChatMessages.total_count, -1 unknown),
+    // the next page cursor (next_from_message_id, 0 = no more), the
+    // optional from-user filter, and whether the pending request pages
+    // further back (results are appended, not replaced).
+    int totalCount = -1;
+    int64_t nextFromMessageId = 0;
+    int64_t fromUserId = 0;
+    std::string fromName;
+    int64_t lastRequestedFrom = 0;
+    bool pendingIsMore = false;
+    bool focusField = false;  // focus the query field next frame
+    int focusGen = 0;         // re-keys the field so autofocus lands (CUI 1.5.0 has no focus setter)
+    int64_t jumpedTo = 0;     // match the view last jumped to
 };
+
+// Batch 3 navigation (results are newest first): "older" moves down
+// the list (towards older messages, the Up arrow / Enter), "newer"
+// moves back (Down arrow / Shift+Enter). Neither wraps. searchOlder
+// returns true in *needMore when the last loaded result is selected
+// and the server has more pages (the caller requests the next page;
+// the selection advances when it lands).
+int searchOlder(ChatSearchState &state, bool *needMore);
+int searchNewer(ChatSearchState &state);
+// "3 of 120" (server total when known, else the loaded count); "" when
+// there is nothing selected. "No results" is the caller's text.
+std::string searchCounterLabel(const ChatSearchState &state);
+// Window search honouring the from-user filter (0 = anyone).
+std::vector<ChatSearchMatch> searchInWindowFrom(const data::Chat &chat,
+                                                const std::string &query,
+                                                int64_t fromUserId);
+// Live request for the next page (from nextFromMessageId). Returns the
+// @extra, 0 when there is nothing more to load.
+int64_t requestChatSearchMore(ApiWrap &api, ChatSearchState &state,
+                              int64_t chatId);
 
 // Pure navigation: next/prev with wraparound; no-op (returns -1) when
 // there are no results. `selected` is updated in place.
