@@ -229,7 +229,13 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
 
     // ---- Members (groups/channels): first rows inline, View all.
     if (data.inlineMembers && !data.inlineMembers->empty()) {
-XX, true, "members-view-all"))
+        cui_box sec{};
+        sec.width = CUI_FILL;
+        sec.gap = 2;
+        sec.pad_x = 16;
+        sec.pad_y = 14;
+        cui_column_begin(ui, &sec);
+        if (sectionHeader(ui, "Members", true, "members-view-all"))
             data.clickedViewAllMembers = true;
         const auto &ms = *data.inlineMembers;
         for (size_t i = 0; i < ms.size(); i++) {
