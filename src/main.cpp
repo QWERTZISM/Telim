@@ -102,6 +102,7 @@
 #include "ui/inspector.h"
 #include "ui/polls.h"
 #include "ui/sections.h"
+#include "ui/admin_view.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
@@ -1394,6 +1395,11 @@ telim::inspector::State g_inspector;
 telim::polls::CreateState g_pollCreate;
 telim::polls::VotersState g_pollVoters;
 telim::sections::State g_sections;
+// Batch 6: groups / channels administration (manage sheet, create,
+// join by link, join requests bar). TELIM_DEBUG_ADMIN opens a screen.
+telim::admin::View g_admin;
+std::string g_debugAdmin;
+int g_debugAdminFrames = 0;
 int64_t g_stopPollChatId = 0, g_stopPollId = 0;
 std::string g_debugPolls;      // TELIM_DEBUG_POLLS
 std::string g_debugScheduled;  // TELIM_DEBUG_SCHEDULED
@@ -1790,6 +1796,9 @@ void applyUpdates(const std::vector<Json> &updates) {
         // (consumed) and the thread / list observers (not consumed).
         if (telim::polls::applyVotersResponse(g_pollVoters, frame)) continue;
         if (telim::sections::applyFrame(g_sections, g_session, frame)) continue;
+        // Batch 6: admin sheet / create / join responses (consumed);
+        // pending join requests (observed).
+        if (telim::admin::applyFrame(g_admin, g_session, frame)) continue;
         if (telim::history::applyPinnedListResponse(g_historyState, frame)) continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -2347,8 +2356,7 @@ fluid::FluidInspectorData buildInspectorData(cui_ctx *ui,
         if (!full->usernames.empty())
             d.username = full->usernames.front().c_str();
         // Admin/creator: the mock marks group chats as manageable.
-        d.canManage = g_mock && (chat.kind == "Group" ||
-                                 chat.kind == "Channel");
+        d.canManage = telim::admin::canManage(chat);
     }
     d.isMuted = chat.mute == telim::data::Chat::Mute::Muted;
     // Inline members (info.md §2.2, kMembersInlineMax = 5), owner and
@@ -2461,8 +2469,13 @@ void handleInspectorClicks(cui_ctx *ui, const fluid::FluidInspectorData &d,
         cui_toast_ex(ui, "Calls arrive in the P3 track", nullptr);
     }
     if (d.clickedManage) {
-        telim::info::openPane(g_infoState, telim::info::Pane::Members,
-                              chat.id);
+        // Batch 6: the manage sheet (edit info, permissions, admins,
+        // links, requests, recent actions).
+        if (cui_popover_is_open(ui, "inspector-popover")) {
+            cui_popover_close(ui, "inspector-popover");
+            g_fluid.inspectorOpen = false;
+        }
+        telim::admin::openManage(g_admin, chat, g_session, g_api, g_mock);
     }
     if (d.clickedMore) {
         // "More" opens the full profile as the Members pane's parent —
@@ -4091,6 +4104,146 @@ void drawBatch5Overlays(cui_ctx *ui) {
     }
 }
 
+// ---- batch 6: groups / channels admin ---------------------------------
+// TELIM_DEBUG_ADMIN=create|create-channel|edit|edit-channel|type|perms|
+// reactions|linked|admins|admin-edit|banned|restricted|restrict-edit|
+// links|link-edit|link-members|requests|log|log-filter|join|join-request|
+// confirm (mock only).
+void runBatch6Debug(cui_ctx *ui) {
+    if (!g_mock || g_debugAdmin.empty()) return;
+    int f = ++g_debugAdminFrames;
+    if (f < 8) cui_request_redraw(ui);
+    namespace ad = telim::admin;
+    const std::string &d = g_debugAdmin;
+    const bool channel = d == "edit-channel";
+    const int64_t target = channel ? -4 : kMockWeekendClub;
+    if (f == 2) {
+        if (channel)
+            if (telim::data::Chat *c = g_session.chat(-4)) c->memberStatus = 3;
+        int idx = findChatIndex(target);
+        if (idx >= 0) selectChat(idx);
+    }
+    if (f != 4) return;
+    const telim::data::Chat *chat = g_session.chat(target);
+    if (!chat) return;
+    auto manage = [&](ad::Screen s) { ad::openManage(g_admin, *chat, g_session, g_api, true, s); };
+    if (d == "create") {
+        ad::openCreate(g_admin, ad::ChatKind::BasicGroup);
+        g_admin.create.members = {-2, -5};
+    } else if (d == "create-details") {
+        ad::openCreate(g_admin, ad::ChatKind::BasicGroup);
+        g_admin.create.members = {-2, -5};
+        g_admin.createStep = 1;
+        std::snprintf(g_admin.createTitle, sizeof g_admin.createTitle, "%s", "Trail Runners");
+    } else if (d == "create-channel") {
+        ad::openCreate(g_admin, ad::ChatKind::Channel);
+        std::snprintf(g_admin.createTitle, sizeof g_admin.createTitle, "%s", "Weekend Digest");
+        std::snprintf(g_admin.createDesc, sizeof g_admin.createDesc, "%s",
+                      "The best of the club, every Friday.");
+        g_admin.create.isPublic = true;
+        std::snprintf(g_admin.createUser, sizeof g_admin.createUser, "%s", "weekend_digest");
+    } else if (d == "edit" || d == "edit-channel") {
+        manage(ad::Screen::Edit);
+    } else if (d == "type") {
+        manage(ad::Screen::ChatType);
+        g_admin.wantPublic = true;
+        std::snprintf(g_admin.userBuf, sizeof g_admin.userBuf, "%s", "weekendclub");
+        g_admin.edit.username = "weekendclub";
+    } else if (d == "perms") {
+        manage(ad::Screen::Permissions);
+    } else if (d == "reactions") {
+        manage(ad::Screen::Reactions);
+        g_admin.edit.reactions = ad::Reactions::Some;
+        g_admin.edit.reactionEmoji = {ad::defaultReactions()[0], ad::defaultReactions()[3]};
+    } else if (d == "linked") {
+        manage(ad::Screen::Linked);
+    } else if (d == "admins") {
+        manage(ad::Screen::Admins);
+    } else if (d == "admin-edit") {
+        manage(ad::Screen::Admins);
+        auto &admins = g_admin.data[target].admins;
+        if (admins.size() > 1) {
+            g_admin.adminDraft = admins[1];
+            g_admin.adminDraftNew = false;
+            std::snprintf(g_admin.adminTitle, sizeof g_admin.adminTitle, "%s",
+                          admins[1].customTitle.c_str());
+            g_admin.stack.push_back(ad::Screen::AdminEdit);
+        }
+    } else if (d == "banned") {
+        manage(ad::Screen::Removed);
+    } else if (d == "restricted") {
+        manage(ad::Screen::Restricted);
+    } else if (d == "restrict-edit") {
+        manage(ad::Screen::Restricted);
+        auto &r = g_admin.data[target].restricted;
+        if (!r.empty()) {
+            g_admin.restrictDraft = r[0];
+            g_admin.stack.push_back(ad::Screen::RestrictEdit);
+        }
+    } else if (d == "links") {
+        manage(ad::Screen::Links);
+    } else if (d == "link-edit") {
+        manage(ad::Screen::Links);
+        g_admin.linkDraft = telim::admin::InviteLink{};
+        g_admin.linkDraftNew = true;
+        std::snprintf(g_admin.linkName, sizeof g_admin.linkName, "%s", "Sunday brunch");
+        g_admin.expiryIndex = 2;
+        g_admin.limitIndex = 1;
+        g_admin.stack.push_back(ad::Screen::LinkEdit);
+    } else if (d == "link-members") {
+        manage(ad::Screen::Links);
+        g_admin.linkMembersOf = g_admin.data[target].links.front().link;
+        g_admin.stack.push_back(ad::Screen::LinkMembers);
+    } else if (d == "requests") {
+        manage(ad::Screen::Requests);
+    } else if (d == "log") {
+        manage(ad::Screen::Log);
+    } else if (d == "log-filter") {
+        manage(ad::Screen::Log);
+        g_admin.logFiltersOpen = true;
+        g_admin.logFilter.kinds[(int)ad::EventKind::Joins] = false;
+        g_admin.logFilter.kinds[(int)ad::EventKind::Leaves] = false;
+    } else if (d == "join" || d == "join-request") {
+        ad::openJoin(g_admin, d == "join" ? "https://t.me/+M0unta1nTra1ls" : "t.me/+Req0nly2026x",
+                     g_session, g_api, true);
+    } else if (d == "join-box") {
+        ad::openJoin(g_admin, "", g_session, g_api, true);
+    } else if (d == "confirm") {
+        manage(ad::Screen::Links);
+        const auto &links = g_admin.data[target].links;
+        if (links.size() > 1) {
+            g_admin.confirm = ad::Confirm::RevokeLink;
+            g_admin.confirmSubject = ad::linkTitle(links[1]);
+            g_admin.confirmLink = links[1].link;
+        }
+    }
+}
+
+void drawBatch6Overlays(cui_ctx *ui) {
+    static bool seeded = false;
+    if (g_mock && !seeded) {
+        seeded = true;
+        telim::admin::seedMockPending(g_admin, g_session, kMockWeekendClub);
+    }
+    runBatch6Debug(ui);
+    telim::admin::draw(ui, g_admin, g_session, g_api, g_mock);
+    if (!g_admin.toast.empty()) {
+        cui_toast_ex(ui, g_admin.toast.c_str(), nullptr);
+        g_admin.toast.clear();
+    }
+    if (g_admin.openChatId != 0) {
+        int idx = findChatIndex(g_admin.openChatId);
+        if (idx >= 0) {
+            selectChat(idx);
+            g_fluid.singleShowChat = true;
+        } else if (!g_mock) {
+            g_api.requestChat(g_admin.openChatId);
+            g_pendingSelectChatId = g_admin.openChatId;
+        }
+        g_admin.openChatId = 0;
+    }
+}
+
 void drawBatch4Overlays(cui_ctx *ui) {
     namespace ss = telim::ui::storystrip;
     runBatch4Debug(ui);
@@ -4851,6 +5004,7 @@ void drawOverlayBoxes(cui_ctx *ui) {
     handleStoriesViewerBatch4(ui);
     drawBatch4Overlays(ui);
     drawBatch5Overlays(ui);
+    drawBatch6Overlays(ui);
 }
 
 // ------------------------------------------------------------- Fluid titlebar
@@ -5020,8 +5174,39 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     if (telim::fluid_assets::icon_button(ui, "new-chat", CUI_ICON_PENCIL,
                                          telim::fluid_assets::dark_theme(ui),
                                          &nbo, 20)) {
-        g_newChatBoxState = telim::boxes::PeerListBoxState{};
-        g_newChatBoxOpen = true;
+        // Fluid COMPONENT_ACTIONS "Chat list": New message opens
+        // contacts / new group / channel actions.
+        cui_popover_toggle(ui, "compose-menu");
+    }
+    {
+        cui_popover_opts po{};
+        po.placement = CUI_PLACE_BOTTOM_END;
+        po.width = 220;
+        po.pad = 6;
+        if (cui_popover_begin(ui, "compose-menu", &po)) {
+            auto item = [&](const char *icon, const char *label) {
+                cui_list_item_opts lo{};
+                lo.icon = icon;
+                return cui_list_item_ex(ui, label, &lo);
+            };
+            int pick = 0;
+            if (item(CUI_ICON_PENCIL, "New message")) pick = 1;
+            if (item(CUI_ICON_USERS, "New group")) pick = 2;
+            if (item(CUI_ICON_RADIO, "New channel")) pick = 3;
+            if (item(CUI_ICON_LINK, "Join by link")) pick = 4;
+            cui_popover_end(ui);
+            if (pick) cui_popover_close(ui, "compose-menu");
+            if (pick == 1) {
+                g_newChatBoxState = telim::boxes::PeerListBoxState{};
+                g_newChatBoxOpen = true;
+            } else if (pick == 2) {
+                telim::admin::openCreate(g_admin, telim::admin::ChatKind::BasicGroup);
+            } else if (pick == 3) {
+                telim::admin::openCreate(g_admin, telim::admin::ChatKind::Channel);
+            } else if (pick == 4) {
+                telim::admin::openJoin(g_admin, "", g_session, g_api, g_mock);
+            }
+        }
     }
     cui_box_end(ui);
 
@@ -5414,6 +5599,11 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
              CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
         cui_box_end(ui);
     }
+
+    // Batch 6: join requests bar for admins (Requests screen on click).
+    if (telim::admin::drawRequestsBar(ui, g_admin, chat, g_session))
+        telim::admin::openManage(g_admin, chat, g_session, g_api, g_mock,
+                                 telim::admin::Screen::Requests);
 
     // Messages + composer (history/ module). The header above stays
     // here; the list, pinned bar, bubbles, keyboards and composer are
@@ -7406,6 +7596,7 @@ int main(int argc, char **argv) {
     if (const char *v = std::getenv("TELIM_DEBUG_PINNED"); v && std::string(v) != "1")
         g_debugPinned = v;
     if (const char *v = std::getenv("TELIM_DEBUG_THREAD")) g_debugThread = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_ADMIN")) g_debugAdmin = v;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;
