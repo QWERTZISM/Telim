@@ -113,6 +113,19 @@ an overlay panel and then a single pane on smaller windows.
   files, links and voice messages
 - Group members: search, admins list, add members, invite links, and
   remove, promote or demote members where your rights allow
+- Create groups and channels with a photo, description, members and a
+  public or private link
+- Edit a group or channel: name, description, photo, public link,
+  permissions, slow mode, allowed reactions, discussion group,
+  signatures, content protection and history for new members
+- Administrators with per-right control and custom titles; removed
+  users and per-member restrictions with a duration
+- Invite links: create links with a name, expiry, usage limit or admin
+  approval, see who joined, revoke and delete them; join a chat from
+  an invite link with a preview
+- Join requests: a bar for admins, accept or dismiss one by one or all
+  at once
+- Recent actions log with filters by action and by admin
 - Leave, delete, block and report from the info panel, each with a
   confirmation
 - Channel and message statistics, including revenue

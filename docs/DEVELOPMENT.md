@@ -55,6 +55,163 @@ specific screen at startup for screenshots, e.g.
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
 
+## Admin batch 6 — groups and channels administration (18 Dec 2026)
+
+Branch `feature/groups-admin`, cut from `main` at `2185e44` (after
+PR #11). Implements roadmap batch 6 from the 16 Dec gap audit. TDLib
+calls were checked against `td_api.tl` on tdlib/td master (18 Dec
+2026). tdesktop was read as behaviour reference only (edit peer info,
+permissions, participant, invite links and requests boxes, admin log);
+no code copied.
+
+**Layout:** `src/ui/admin.{h,cpp}` is the logic half (parsing, labels,
+validation, request shapes, the mock world; no drawing) and
+`src/ui/admin_view.{h,cpp}` draws and routes. The manage screens are
+settings-style list screens in a right-hand sheet (400 px) over the
+inspector, with a Back row to the previous screen, sections of rows in
+bordered groups (12 radius), switch rows with descriptions, and one
+Save for the settings screens. Destructive actions open a confirm
+modal that names who or what is affected; each request reports
+failure as a toast with what it was doing, and list screens reload
+after a change.
+
+**Entry points:** the chat list's compose button opens a menu (New
+message, New group, New channel, Join by link) — Fluid "Chat list:
+New message opens contacts / new group / channel actions". The
+inspector's Manage button now opens the manage sheet for owners and
+admins (`Chat::memberStatus` 3 / 2) of groups and channels. Admins
+see a join-requests bar under the chat header.
+
+**Create:** New group picks members first (searchable contacts with
+chips), then name, optional photo (image file path), description and
+Private / Public with a `t.me/` link. A plain group is
+`createNewBasicGroupChat` (members in the call); a group with a public
+link or a description, and every channel, is `createNewSupergroupChat`
+(`is_channel` for channels), followed by `setChatPhoto`
+(`inputChatPhotoStatic`), `addChatMembers` and `setSupergroupUsername`
+once the chat id arrives. Validation runs locally (name, member count,
+description length, username rules). The new chat opens when created.
+
+**Edit chat:** name, description and photo (`setChatTitle`,
+`setChatDescription`, `setChatPhoto`); Group / Channel type with the
+public link (`setSupergroupUsername`, `""` makes it private behind a
+confirmation; the link is checked live with `checkChatUsername` and
+locally for the username rules); Linked channel / Discussion
+(`getSuitableDiscussionChats`, `setChatDiscussionGroup`; a group can
+only unlink); Reactions All / Some / None (`setChatAvailableReactions`,
+twelve default emoji to pick from); Sign messages and Show authors'
+profiles for channels (`toggleSupergroupSignMessages`); Restrict saving
+content (`toggleChatHasProtectedContent`); Chat history for new
+members on supergroups (`toggleSupergroupIsAllHistoryAvailable`);
+Permissions with the media rows grouped (`setChatPermissions`) and
+slow mode Off / 10s / 30s / 1m / 5m / 15m / 1h (`setChatSlowModeDelay`).
+Settings load from `getChat`, `getSupergroup` and
+`getSupergroupFullInfo` / `getBasicGroupFullInfo`; Save sends only what
+changed (`admin::diffRequests`), and Cancel with changes asks first.
+Basic groups never get supergroup-only requests (no silent upgrade).
+
+**Admins:** the list (`searchChatMembers` +
+`chatMembersFilterAdministrators`) with owner first, custom titles and
+a rights summary; Add admin picks a member; the rights editor has
+per-right switches for groups (change info, delete, ban, invite, pin,
+member tags, stories, video chats, topics for forums, anonymous, add
+admins) and channels (post, edit, delete, stories, invite, live
+streams, add admins), greys out rights the editor can't grant, and a
+custom title (`setChatMemberTag`, 16 characters). Save sends
+`setChatMemberStatus` with `chatMemberStatusAdministrator`; Dismiss
+(confirm) sends `chatMemberStatusMember`.
+
+**Removed users and exceptions:** removed users (`chatMembersFilterBanned`)
+with Unban (`chatMemberStatusLeft`, confirm) and Remove a member (ban,
+confirm); exceptions (`chatMembersFilterRestricted`) with per-user
+permission switches capped by the chat defaults, a duration (1 hour,
+1 day, 1 week, 30 days, forever) and Lift (`chatMemberStatusMember`).
+
+**Invite links:** primary link with Copy and Revoke; Create a new link
+with admin approval, a name, an expiry (1 hour, 1 day, 1 week, never)
+and a usage limit (10, 50, 100, none; links with approval have none);
+editing keeps a link's own expiry / limit as a leading segment;
+per-link "People who joined" (`getChatInviteLinkMembers`); revoked
+links with Delete and Delete all (confirm). Calls:
+`getChatInviteLinks` (active and revoked, `creator_user_id` = the
+viewer), `createChatInviteLink`, `editChatInviteLink`,
+`revokeChatInviteLink` (merges the replacement primary),
+`deleteRevokedChatInviteLink`, `deleteAllRevokedChatInviteLinks`.
+**Join by link:** `t.me/+hash`, `t.me/joinchat/hash`,
+`tg://join?invite=` or `+hash` are normalised; `checkChatInviteLink`
+fills a preview (title, type, member count, some members, description,
+"An admin has to approve your request"); `joinChatByInviteLink`
+handles success (the chat opens), request sent, declined and guard-bot
+results; a link to a chat the user is already in opens it.
+
+**Join requests:** `chat.pending_join_requests` and
+`updateChatPendingJoinRequests` feed a bar ("Hannah Lee wants to join"
+/ "3 requests to join", avatars, View) under the header for admins;
+the Requests screen lists requests with bio and time, Add / Dismiss
+(`processChatJoinRequest`), Accept all / Dismiss all
+(`processChatJoinRequests`, confirm with the count) and search
+(`getChatJoinRequests` with `query`).
+
+**Recent actions (admin log):** `getChatEventLog` rows with avatar,
+a readable sentence ("Alex Morgan pinned a message", "You set slow mode
+to 30s", "Liam Brooks restricted Noah Silva"), the quoted message or
+old value, time and category; Filter opens category chips (mapped to
+`chatEventLogFilters`) and admin chips (`user_ids`); search sends
+`query`. Unknown event types fall back to a sentence built from the
+type name.
+
+**Mock:** Weekend Club (owner) has three admins, two removed users,
+one exception, four invite links (primary, timed with a limit,
+approval link with three requests, one revoked) with joined members,
+three join requests (the bar shows them) and twelve log events. New
+group / channel and Join by link create chats in the mock session.
+Dev hook (mock only): `TELIM_DEBUG_ADMIN=create | create-details |
+create-channel | edit | edit-channel | type | perms | reactions |
+linked | admins | admin-edit | banned | restricted | restrict-edit |
+links | link-edit | link-members | requests | log | log-filter | join
+| join-request | join-box | confirm`.
+
+**Tests:** `tests/test_groups_admin.cpp` (CTest `groups_admin`, 400
+checks): creation drafts and the create / follow-up requests,
+username rules and check results, `chatPermissions` and
+`chatAdministratorRights` round trips, rows, grant rules and
+summaries, admins / removed / restricted parsing, restriction labels,
+chat / supergroup / full-info parsing and the edit diff (incl. basic
+groups and channel/group discussion linking), reactions, invite link
+parsing / sorting / labels / revoke merge / validation, link members,
+invite-link normalisation and preview, join requests and the pending
+bar text, admin-log parsing for 9 event types and filters, confirm
+texts, every request shape above, the mock world, and
+`admin::View`'s live routing (settings load, list screens, pending
+updates, create follow-ups, join results, op failures, revoke). 49
+CTest suites (48 + `groups_admin`), all passing; no new warnings.
+
+**Screenshots** (`shots/batch6/` in the build dir, not committed):
+every screen light at 1440×900; the Edit screen also dark at 1440×900
+and light / dark at 1024×768; invite links dark. There is no admin
+render in the Fluid kit; these follow its tokens (surfaces, 12 row
+radius, 16 modal radius, accent, secondary text, danger red with a
+label, scrim).
+
+**Known limits:**
+
+- **Live TDLib is untested:** TDLib is not built in the development
+  sandbox and the sandbox cannot reach Telegram. Every request is
+  covered by request-shape tests and mock mode only; response handling
+  by parsing / routing tests on hand-written frames.
+- The photo is picked by typing an image file path (no file chooser
+  in CUI yet); photos are not drawn in the sheet (initials avatar).
+- Emoji in the reactions picker need a colour emoji font; without one
+  the chips are empty (same as story reactions).
+- No transfer of ownership, no upgrade of a basic group to a
+  supergroup from the edit screen, no forum (topics) toggle, no
+  subscription (paid) invite links, no aggressive anti-spam, no chat
+  folder links in the joined list.
+- Admin log: no paging past the first 100 events, and event rows are
+  text (no message bubbles, no "report false positive").
+- Join requests load the first 100; search is sent to the server
+  live, local in mock.
+
 ## Polls batch 5 — polls, scheduled messages, pinned list, threads (18 Dec 2026)
 
 Branch `feature/polls-scheduled-threads`, cut from `main` at `e1563b4`
