@@ -102,7 +102,8 @@ target_sources(telim PRIVATE
                src/ui/stories_strip.cpp
                src/ui/inspector.cpp
                src/ui/sections.cpp
-               src/ui/admin.cpp)
+               src/ui/admin.cpp
+               src/ui/admin_view.cpp)
 
 # Profiles + settings tranche (info panes, settings screens, profile
 # parsing, local settings store).
