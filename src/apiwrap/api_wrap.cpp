@@ -1778,6 +1778,14 @@ void ApiWrap::handleUpdates(const std::vector<Json> &updates,
             }
         } else if (t == "chatActiveStories") {
             session_.applyActiveStories(fieldInt(u, "chat_id"), u);
+        } else if (t == "updateChatActiveStories") {
+            // Batch 4: the strip is driven by this update (TDLib sends
+            // it for every chat with active stories after loadActiveStories).
+            if (const Json *as = u.find("active_stories"))
+                session_.applyActiveStories(fieldInt(*as, "chat_id"), *as);
+        } else if (t == "updateStoryDeleted") {
+            session_.removeStory(fieldInt(u, "story_poster_chat_id"),
+                                 (int32_t)fieldInt(u, "story_id"));
         } else if (t == "userFullInfo") {
             auto it = pending_.find(ex);
             if (it != pending_.end() &&

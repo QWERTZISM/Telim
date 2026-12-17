@@ -52,6 +52,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -89,6 +90,9 @@ struct DialogsState {
     // changes; tab clicks still work inside the filtered list.
     bool showArchiveOnly = false;
     std::string kindFilter;
+    // Batch 4: drawn between the search field and the tab row while not
+    // searching (the stories strip; main.cpp owns it). Empty = nothing.
+    std::function<void(cui_ctx *)> drawBelowSearch;
 };
 
 // The unified tab row: index 0..3 are the type tabs, 4.. the folders in

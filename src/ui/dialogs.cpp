@@ -400,6 +400,7 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
     // rather than wrap): All / Unread / Groups / Channels, then one tab
     // per chat folder (dialogs.md §2.5). Hidden while searching
     // (dialogs.md §2.1 step 2) — the search already scopes the list.
+    if (state.query.empty() && state.drawBelowSearch) state.drawBelowSearch(ui);
     if (state.query.empty()) {
         std::vector<std::string> labels = dialogTabLabels(session);
         std::vector<const char *> ptrs;

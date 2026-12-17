@@ -10,6 +10,8 @@
 #include <cstring>
 #include <ctime>
 
+#include <cui/cui_icons.h>
+
 #include "../apiwrap/api_wrap.h"
 #include "../media/ffmpeg_util.h"
 
@@ -200,7 +202,40 @@ bool drawStoriesViewer(cui_ctx *ui, StoriesState &st, telim::ApiWrap *api) {
         cui_muted(ui, buf);
     }
 
-    // Reactions row.
+    // Batch 4: own story — management row (viewers, pin to profile,
+    // archive, delete). The caller runs the action (ownAction).
+    st.ownAction = 0;
+    if (st.own) {
+        cui_box orow{};
+        orow.dir = CUI_ROW;
+        orow.gap = 8;
+        orow.width = CUI_FILL;
+        cui_row_begin(ui, &orow);
+        cui_button_opts vb{};
+        vb.variant = CUI_BUTTON_SECONDARY;
+        vb.icon = CUI_ICON_EYE;
+        if (cui_button_ex(ui, "Viewers", &vb)) st.ownAction = 1;
+        cui_button_opts pb{};
+        pb.variant = CUI_BUTTON_GHOST;
+        pb.icon = CUI_ICON_BOOKMARK;
+        if (cui_button_ex(ui, it.postedToProfile ? "Unpin from profile"
+                                                 : "Pin to profile",
+                          &pb))
+            st.ownAction = 2;
+        cui_button_opts ab{};
+        ab.variant = CUI_BUTTON_GHOST;
+        ab.icon = CUI_ICON_ARCHIVE;
+        if (cui_button_ex(ui, "Archive", &ab)) st.ownAction = 4;
+        cui_spacer(ui);
+        cui_button_opts db{};
+        db.variant = CUI_BUTTON_DANGER;
+        db.icon = CUI_ICON_TRASH_2;
+        if (cui_button_ex(ui, "Delete", &db)) st.ownAction = 3;
+        cui_box_end(ui);
+    }
+
+    // Reactions row (others' stories only).
+    if (!st.own) {
     cui_box rrow{};
     cui_row_begin(ui, &rrow);
     cui_muted(ui, "React:");
@@ -223,7 +258,7 @@ bool drawStoriesViewer(cui_ctx *ui, StoriesState &st, telim::ApiWrap *api) {
 
     // Reply box (sends a plain message to the poster chat; full story
     // replies with the story context are P3).
-    if (it.canBeReplied) {
+    if (it.canBeReplied && !st.own) {
         cui_input_opts io{};
         io.placeholder = "Reply to story…";
         io.width = CUI_FILL;
@@ -240,8 +275,10 @@ bool drawStoriesViewer(cui_ctx *ui, StoriesState &st, telim::ApiWrap *api) {
         }
     }
 
+    }  // !st.own (reactions + reply)
+
     // Stealth toggle (Premium-gated, honest state).
-    if (api) {
+    if (api && !st.own) {
         if (api->session().isPremium()) {
             if (button(ui, st.stealthOn ? "Stealth: on" : "Stealth: off")) {
                 api->stories().activateStoryStealthMode();

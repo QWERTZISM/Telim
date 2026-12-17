@@ -18,6 +18,7 @@
 #include "ui/fluid/theme.h"
 #include "ui/fluid_assets.h"
 #include "ui/menu.h"
+#include "ui/rich_text.h"
 
 namespace telim::history {
 
@@ -61,7 +62,8 @@ struct Cmd {
 // What a click on a rectangle does.
 struct Hit {
     enum Kind {
-        Bubble, Quote, Media, Voice, Download, Reaction, Keyboard, Retry
+        Bubble, Quote, Media, Voice, Download, Reaction, Keyboard, Retry,
+        Link, Spoiler  // batch 4: rich text (url in emoji, spoiler id in kbRow)
     } kind = Bubble;
     cui_rect r{};
     int64_t messageId = 0;
@@ -200,6 +202,13 @@ Palette paletteFor(bool dark) {
     return c;
 }
 
+// Oblique face for italic entities (setItalicFont; -1 = none loaded).
+int &italicFontSlot() {
+    static int f = -1;
+    return f;
+}
+int italicFont() { return italicFontSlot(); }
+
 struct Measure {
     cui_ctx *ui;
     float width(const std::string &s, cui_font font, float size) const {
@@ -325,6 +334,13 @@ uint64_t rowSignature(const LayoutInput &in) {
         const data::Message &m = *v.message;
         h = hl::hashMix(h, m.id);
         h = hl::hashMix(h, m.text);
+        for (const data::TextEntity &e : m.entities) {
+            h = hl::hashMix(h, (int64_t)e.offset * 65536 + e.length);
+            h = hl::hashMix(h, e.type);
+        }
+        if (in.state)
+            for (const auto &rv : in.state->view.revealedSpoilers)
+                if (rv.first == m.id) h = hl::hashMix(h, (int64_t)rv.second + 7);
         h = hl::hashMix(h, m.media.caption);
         h = hl::hashMix(h, (int64_t)m.status);
         h = hl::hashMix(h, (int64_t)m.edited);
@@ -600,7 +616,107 @@ RowLayout layoutRow(const LayoutInput &in) {
     float metaBlockW = metaW + ticksW;
     std::vector<std::string> lines;
     float lastLineW = 0;
-    if (!bodyText.empty()) {
+    // Batch 4: formatted text (entities) goes through the rich layout;
+    // plain text keeps the fast word-wrap path below.
+    const bool rich = !bodyText.empty() && bodyText == m.text &&
+                      !m.entities.empty();
+    if (rich) {
+        auto fontFor = [](uint32_t st) -> cui_font {
+            if (st & (richtext::kCode | richtext::kPre)) return CUI_FONT_MONO;
+            if (st & richtext::kBold) return CUI_FONT_MEDIUM;
+            if ((st & richtext::kItalic) && italicFont() >= 0)
+                return (cui_font)italicFont();
+            return CUI_FONT_BODY;
+        };
+        auto sizeFor = [](uint32_t st) -> float {
+            return (st & (richtext::kCode | richtext::kPre)) ? kTextSize - 1
+                                                             : kTextSize;
+        };
+        std::vector<richtext::Line> rl = richtext::layoutText(
+            bodyText, m.entities, innerMax,
+            [&](const std::string &s, uint32_t st) {
+                return M.width(s, fontFor(st), sizeFor(st));
+            });
+        auto revealed = [&](int sid) {
+            if (!in.state) return false;
+            for (const auto &rv : in.state->view.revealedSpoilers)
+                if (rv.first == m.id && rv.second == sid) return true;
+            return false;
+        };
+        const cui_color linkC = mine ? pal.outgoingText : pal.accent;
+        const cui_color codeBg = mine ? withAlpha(pal.outgoingText, 0.16f)
+                                      : withAlpha(pal.accent, pal.dark ? 0.18f : 0.08f);
+        for (size_t i = 0; i < rl.size(); i++) {
+            const richtext::Line &ln = rl[i];
+            float ly = y + i * kLineH;
+            if (ln.pre) {
+                // Pre block: one tinted band per line, square inside
+                // the block, rounded at its outer corners.
+                bool top = i == 0 || !rl[i - 1].pre;
+                bool bot = i + 1 == rl.size() || !rl[i + 1].pre;
+                cui_corners rc{top ? 6.f : 0.f, top ? 6.f : 0.f,
+                               bot ? 6.f : 0.f, bot ? 6.f : 0.f};
+                addRect(inner, cui_rect{-4, ly, innerMax + 8, kLineH}, rc, codeBg);
+            }
+            for (const richtext::Run &r : ln.runs) {
+                uint32_t st = r.style;
+                cui_font f = fontFor(st);
+                float fs = sizeFor(st);
+                bool covered = (st & richtext::kSpoiler) && !revealed(r.spoilerId);
+                cui_color c = textC;
+                if (st & (richtext::kLink | richtext::kEntity)) c = linkC;
+                else if ((st & richtext::kItalic) && italicFont() < 0)
+                    c = mine ? withAlpha(pal.outgoingText, 0.82f) : pal.muted;
+                if ((st & richtext::kCode) && !(st & richtext::kPre))
+                    addRect(inner, cui_rect{r.x - 1, ly + 1, r.w + 2, kLineH - 2},
+                            CUI_CORNERS(4), codeBg);
+                if (covered) {
+                    addRect(inner, cui_rect{r.x, ly + 2, r.w, kLineH - 4},
+                            CUI_CORNERS(4),
+                            mine ? withAlpha(pal.outgoingText, 0.45f)
+                                 : withAlpha(textC, pal.dark ? 0.35f : 0.22f));
+                    Hit h;
+                    h.kind = Hit::Spoiler;
+                    h.r = cui_rect{r.x, ly, r.w, kLineH};
+                    h.messageId = m.id;
+                    h.kbRow = r.spoilerId;
+                    innerHits.push_back(h);
+                    continue;
+                }
+                addText(inner, r.x, ly + 1 + (kTextSize - fs) * 0.5f, r.text, f,
+                        fs, c);
+                // Ink width of the run (trailing spaces excluded) for
+                // the decoration lines.
+                size_t endInk = r.text.find_last_not_of(' ');
+                float inkW = endInk == std::string::npos
+                                 ? 0
+                                 : (endInk + 1 == r.text.size()
+                                        ? r.w
+                                        : M.width(r.text.substr(0, endInk + 1), f, fs));
+                bool underline = (st & richtext::kUnderline) ||
+                                 ((st & richtext::kLink) && mine);
+                if (underline && inkW > 0)
+                    addRect(inner, cui_rect{r.x, ly + kLineH - 3, inkW, 1},
+                            CUI_CORNERS(0), c);
+                if ((st & richtext::kStrike) && inkW > 0)
+                    addRect(inner, cui_rect{r.x, ly + kLineH * 0.5f + 1, inkW, 1},
+                            CUI_CORNERS(0), c);
+                if ((st & richtext::kLink) && !r.url.empty()) {
+                    Hit h;
+                    h.kind = Hit::Link;
+                    h.r = cui_rect{r.x, ly, r.w, kLineH};
+                    h.messageId = m.id;
+                    h.emoji = r.url;
+                    innerHits.push_back(h);
+                }
+            }
+            float lw = ln.pre ? innerMax : ln.width;
+            contentW = std::max(contentW, lw);
+            lastLineW = lw;
+            lines.push_back(std::string());  // count only (meta placement)
+        }
+        y += rl.size() * kLineH;
+    } else if (!bodyText.empty()) {
         lines = hl::wrapText(bodyText, innerMax, [&](const std::string &s) {
             return M.width(s, CUI_FONT_BODY, kTextSize);
         });
@@ -855,6 +971,8 @@ bool inRect(cui_rect r, float x, float y) {
 }
 
 }  // namespace
+
+void setItalicFont(int font) { italicFontSlot() = font; }
 
 // ---------------------------------------------------------------- list
 void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
@@ -1241,6 +1359,12 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                         break;
                     }
                     case Hit::Retry: action.retryMessageId = h.messageId; break;
+                    case Hit::Link:
+                        if (richtext::isOpenableUrl(h.emoji)) action.openUrl = h.emoji;
+                        break;
+                    case Hit::Spoiler:
+                        state.view.revealedSpoilers.emplace_back(h.messageId, h.kbRow);
+                        break;
                     case Hit::Bubble:
                         // Ctrl+click starts / extends a selection.
                         if (cui_key_mods(ui) & CUI_MOD_PRIMARY)

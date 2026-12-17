@@ -806,6 +806,34 @@ void parseMedia(Message &out, const Json &content) {
     }
 }
 
+std::vector<TextEntity> parseTextEntities(const Json &formattedText) {
+    std::vector<TextEntity> out;
+    const Json *arr = formattedText.find("entities");
+    if (!arr || !arr->isArray()) return out;
+    for (const Json &e : arr->arr) {
+        TextEntity te;
+        te.offset = (int)fieldInt(e, "offset");
+        te.length = (int)fieldInt(e, "length");
+        const Json *type = e.find("type");
+        if (!type || !type->isObject() || te.length <= 0) continue;
+        te.type = type->tdType();
+        te.url = fieldStr(*type, "url");
+        te.language = fieldStr(*type, "language");
+        out.push_back(std::move(te));
+    }
+    return out;
+}
+
+namespace {
+// Entities of a messageText content (other contents: none).
+std::vector<TextEntity> contentEntities(const Json &content) {
+    if (content.tdType() != "messageText") return {};
+    const Json *txt = content.find("text");
+    return txt && txt->isObject() ? parseTextEntities(*txt)
+                                  : std::vector<TextEntity>{};
+}
+}  // namespace
+
 Message Session::messageFromTl(const Json &m) {
     Message out;
     out.id = fieldInt(m, "id");
@@ -824,6 +852,7 @@ Message Session::messageFromTl(const Json &m) {
     }
     const Json *content = m.find("content");
     out.text = content ? messageContentText(*content) : "";
+    if (content) out.entities = contentEntities(*content);
     out.kind = content ? content->tdType() : "";
     if (content) parseMedia(out, *content);
     out.date = fieldInt(m, "date");
@@ -1121,6 +1150,7 @@ void Session::applyMessageContent(int64_t chatId, int64_t messageId,
     for (Message &m : c->messages) {
         if (m.id == messageId) {
             m.text = txt;
+            m.entities = contentEntities(newContent);
             bus_.publish(
                 Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
             break;
@@ -1457,7 +1487,14 @@ const StickerSet *Session::stickerSet(int64_t id) const {
 void Session::applyActiveStories(int64_t chatId, const Json &activeStories) {
     const Json *stories = activeStories.find("stories");
     if (!stories || !stories->isArray()) return;
+    // chatActiveStories (td_api.tl chatActiveStories): stories is a
+    // vector<storyInfo> {story_id, date, is_for_close_friends}; read
+    // state comes from max_read_story_id, the strip list from `list`.
+    // (Batch 4 fix: the old parser read "id"/"is_read", which storyInfo
+    // does not have, so live active stories were dropped.)
+    int32_t maxRead = (int32_t)fieldInt(activeStories, "max_read_story_id");
     auto &byId = stories_[chatId];
+    std::map<int32_t, Story> old = std::move(byId);
     byId.clear();
     for (const Json &info : stories->arr) {
         Story s;
@@ -1470,12 +1507,65 @@ void Session::applyActiveStories(int64_t chatId, const Json &activeStories) {
             const Json *content = story->find("content");
             s.mediaKind = content ? content->tdType() : "";
         } else {
-            s.id = (int32_t)fieldInt(info, "id");
+            s.id = (int32_t)fieldInt(info, "story_id");
+            if (s.id == 0) s.id = (int32_t)fieldInt(info, "id");
+            s.date = fieldInt(info, "date");
         }
-        s.isRead = fieldBool(info, "is_read");
+        // Keep media already fetched by getStory for this id.
+        auto prev = old.find(s.id);
+        if (prev != old.end()) {
+            Story keep = prev->second;
+            keep.date = s.date ? s.date : keep.date;
+            s = keep;
+        }
+        s.isRead = info.find("is_read") ? fieldBool(info, "is_read")
+                                        : (maxRead > 0 && s.id <= maxRead);
         if (s.id != 0) byId[s.id] = s;
     }
+    if (Chat *c = findChat(chatId)) {
+        c->maxReadStoryId = maxRead;
+        c->storiesOrder = fieldInt(activeStories, "order");
+        const Json *list = activeStories.find("list");
+        c->storiesHidden = list && list->isObject() &&
+                           list->tdType() == "storyListArchive";
+    }
     bus_.publish(Event{EventType::StoryUpdated, chatId, 0, 0, ""});
+}
+
+void Session::markStoriesRead(int64_t chatId, int32_t upToStoryId) {
+    auto it = stories_.find(chatId);
+    if (it == stories_.end()) return;
+    for (auto &kv : it->second)
+        if (kv.first <= upToStoryId) kv.second.isRead = true;
+    if (Chat *c = findChat(chatId))
+        c->maxReadStoryId = std::max(c->maxReadStoryId, upToStoryId);
+    bus_.publish(Event{EventType::StoryUpdated, chatId, 0, 0, ""});
+}
+
+void Session::removeStory(int64_t chatId, int32_t storyId) {
+    auto it = stories_.find(chatId);
+    if (it == stories_.end()) return;
+    it->second.erase(storyId);
+    if (it->second.empty()) stories_.erase(it);
+    bus_.publish(Event{EventType::StoryUpdated, chatId, 0, 0, ""});
+}
+
+void Session::setStoriesHidden(int64_t chatId, bool hidden) {
+    if (Chat *c = findChat(chatId)) c->storiesHidden = hidden;
+    bus_.publish(Event{EventType::StoryUpdated, chatId, 0, 0, ""});
+}
+
+void Session::addLocalStory(const Story &s) {
+    if (s.id == 0) return;
+    stories_[s.chatId][s.id] = s;
+    bus_.publish(Event{EventType::StoryUpdated, s.chatId, 0, 0, ""});
+}
+
+std::vector<int64_t> Session::chatsWithStories() const {
+    std::vector<int64_t> out;
+    for (const auto &kv : stories_)
+        if (!kv.second.empty()) out.push_back(kv.first);
+    return out;
 }
 
 void Session::applyStory(int64_t chatId, const Json &storyObj) {
@@ -1484,7 +1574,11 @@ void Session::applyStory(int64_t chatId, const Json &storyObj) {
     s.id = (int32_t)fieldInt(storyObj, "id");
     s.date = fieldInt(storyObj, "date");
     s.expiresAt = fieldInt(storyObj, "expires_at");
+    // Keep the read state applyActiveStories / markStoriesRead set.
     s.isRead = false;
+    if (const Story *known = story(chatId, s.id)) s.isRead = known->isRead;
+    s.isPostedToChatPage = fieldBool(storyObj, "is_posted_to_chat_page");
+    s.canBeDeleted = fieldBool(storyObj, "can_be_deleted");
     const Json *cap = storyObj.find("caption");
     if (cap && cap->isObject()) s.caption = fieldStr(*cap, "text");
     const Json *content = storyObj.find("content");

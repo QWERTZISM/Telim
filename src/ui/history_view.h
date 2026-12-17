@@ -31,6 +31,11 @@ namespace telim::history {
 // Draw the message list into the remaining height of the current
 // container. Fills `action` (page requests, jumps, media / voice /
 // reaction / keyboard presses, the context-menu choice).
+// Batch 4: the oblique face italic entities use (a cui_font loaded by
+// the caller from a system font file); -1 = none, italic then draws
+// upright in the muted ink.
+void setItalicFont(int font);
+
 void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                      HistoryState &state, HistoryAction &action);
 

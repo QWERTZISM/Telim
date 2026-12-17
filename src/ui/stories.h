@@ -52,6 +52,7 @@ struct StoryItem {
     int32_t fileId = 0;
     int64_t size = 0;
     bool canBeReplied = true;
+    bool postedToProfile = false;  // batch 4: own story pinned to profile
 };
 
 struct StoriesState {
@@ -70,6 +71,11 @@ struct StoriesState {
     char replyBuf[256] = {};
     std::string chosenReaction;  // emoji of the reaction sent, if any
     bool stealthOn = false;
+    // Batch 4: own stories show management actions instead of the
+    // reaction / reply rows. ownAction is reported for one frame:
+    // 1 viewers, 2 toggle pin to profile, 3 delete, 4 archived stories.
+    bool own = false;
+    int ownAction = 0;
 };
 
 void openStories(StoriesState &st, std::vector<StoryItem> stories,
