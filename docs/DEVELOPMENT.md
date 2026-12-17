@@ -55,6 +55,123 @@ specific screen at startup for screenshots, e.g.
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
 
+## Composer batch 3 — Fluid composer + in-chat search (17 Dec 2026)
+
+Branch `feature/composer-search`, merged with `main` after PR #6 (calls
+media foundation). Implements roadmap batch 3 from the 16 Dec gap audit.
+
+**Fluid composer (`src/ui/history.cpp`, logic in `src/ui/composer.*`):**
+a rounded field on the chat background with the paperclip, a multi-line
+input that grows to 8 lines and then scrolls, the emoji button and —
+while the field is empty — the mic. With text, a 52 px round accent send
+button sits to the right; a right click on it opens the send menu
+(send silently, schedule, send when online). Disabled states come from
+the TDLib rights (`chat.permissions`, supergroup / basic-group member
+status, restrictions with their end date, slow mode from
+`supergroupFullInfo`): a bar with the reason, or Join (left groups) and
+Mute / Unmute (channels without posting rights). Slow mode keeps the
+text and shows a countdown on the send button.
+
+**Voice messages (`src/media/voice_recorder.*`):** hold the mic to
+record, release to send; a quick click locks the recording hands-free,
+dragging up locks, sliding left cancels, Esc cancels, holds under the
+minimum length are discarded. Capture is PulseAudio (libpulse-simple,
+48 kHz mono) on a worker thread with per-50 ms levels for the live
+waveform; the note is encoded to OGG/Opus through FFmpeg's libopus and
+sent as `inputMessageVoiceNote` with the 5-bit packed waveform. No
+microphone is reported honestly with a toast; mock mode then records a
+test tone so the flow can be exercised.
+
+**Formatting:** the composer keeps lightweight markup (`**bold**`,
+`__italic__`, `++underline++`, `~~strike~~`, `||spoiler||`, `` `code` ``,
+```` ```pre``` ````, `[text](url)`) and converts it to TDLib entities on
+send (`sendFormattedText`). Shortcuts wrap or unwrap the selection:
+Ctrl+B / I / U, Ctrl+Shift+X / M / P, Ctrl+K for a link.
+
+**Send-as:** groups and channels where TDLib offers more than one
+identity show an initial chip that opens the picker
+(`getChatAvailableMessageSenders` / `setChatMessageSender`).
+
+**Paste:** a clipboard holding file paths or `file://` URIs (what file
+managers copy) opens the send-files box with those files, as photos when
+all are images and as documents otherwise.
+
+**In-chat search (Ctrl+F):** a Fluid bar under the header with the
+query, a From-member filter, an "n of N" counter, older / newer
+navigation (Enter / Shift+Enter, the chevrons) that jumps to each match
+with the batch 2 jump + highlight, and Jump to date. Live mode runs
+`searchChatMessages` debounced 400 ms and pages with
+`next_from_message_id`; offline and mock mode search the loaded window.
+Esc closes it and returns focus to the composer.
+
+**Batch 2 leftovers fixed:** sending while scrolled up brings the view to
+the bottom; the sticky date pill has its own band so it no longer sits on
+a bubble; the pinned-strip pin icon uses the muted tint; Return typed in
+the same frame as other keys now always sends instead of sometimes
+inserting a newline (`composer::stripEnterNewline`).
+
+**Fixed while verifying (this run):**
+
+- Text-field focus: pinned CUI v1.5.0 has no focus setter for text
+  fields (`cui_request_component_focus` only reaches component canvases),
+  so Ctrl+F did not focus the search field. Focus requests now re-key the
+  field so CUI's init-time autofocus lands on it (as `ui/kit.cpp` does);
+  the composer gets the same treatment, with the caret placed after the
+  draft.
+- Return with a selection (e.g. right after Ctrl+B) replaced the selected
+  text with the newline, so the message was sent as `****`. The selection
+  is collapsed before the field handles Return.
+- Mock mode without a microphone switched to the test tone but still
+  reported the capture failure on release, so nothing was sent
+  (`VoiceRecorder::useTestFeed`).
+- The voice-call, video-call and stories header buttons inherited the
+  search button's open state.
+- `test_composer`: the waveform round-trip check now expects the view's
+  0.12 minimum bar height.
+
+**Mock:** Music Channel shows the channel Mute / Unmute bar, Design Team
+offers a send-as choice. Dev hooks (mock only):
+`TELIM_DEBUG_COMPOSER=text | multiline | format | locked | slowmode |
+norights | restricted | join | sendas` and `TELIM_DEBUG_SEARCH=<query>`.
+(`TELIM_DEBUG_COMPOSER=recording` cannot hold a pointer, so it sends the
+note on the next frame; the held state was captured with xdotool.)
+
+**Tests:** `tests/test_composer.cpp` (CTest `composer`, 178 checks):
+markup parsing, entities and UTF-16 offsets, shortcut wrap / unwrap, the
+composer state machine and rights, the record gesture, waveform packing
+and base64, OGG/Opus encoding of a test tone (probed back as Opus),
+clipboard paths, field growth, `stripEnterNewline`, search navigation and
+counter, and the new ApiWrap request shapes. All 46 CTest suites pass
+(44 + `callmedia` from PR #6 + `composer`).
+
+**Verified in mock mode** under Xvfb with xdotool (1440×900): hold the
+mic → recording bar with timer and live waveform and the slide-to-cancel
+hint; release → the voice note appears in the chat; type, Ctrl+A,
+Ctrl+B → `**…**` around the selection; Return → sent as "hello bold";
+Ctrl+F → the bar focuses, typing filters ("1 of 19"), Enter moves to the
+older match with the highlight. Screenshots light / dark at 1440×900 and
+1024×768: composer (empty, text, markup), locked recording bar, search
+bar.
+
+**Known limits:**
+
+- **Live TDLib is untested:** TDLib is not built in the development
+  sandbox and the sandbox cannot reach Telegram, so formatted sends,
+  voice-note upload, send-as, rights updates, slow mode and live
+  `searchChatMessages` paging are covered by unit tests and mock mode
+  only.
+- **No real microphone was tested:** the sandbox has no audio server;
+  only the encoder (test tone → OGG/Opus) and the no-microphone path ran.
+- Message bubbles do not render entities yet: formatting is sent, but
+  received or sent formatted text shows as plain text in Telim.
+- The composer shows the markup itself (not rich text) while you type.
+- Paste takes file paths only: CUI's clipboard is text-only, so a copied
+  image bitmap cannot be pasted, and file sizes are not checked against
+  Telegram's upload limits before the send box opens.
+- Emoji need a colour-emoji font on the system (e.g. Noto Color Emoji).
+- Silent and scheduled sends do nothing in mock mode (they need the
+  server).
+
 ## History batch 2 — history core + Fluid message bubbles (17 Dec 2026)
 
 Branch `feature/history-core`, stacked on `feature/chat-list-actions`

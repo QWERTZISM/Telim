@@ -62,7 +62,18 @@ an overlay panel and then a single pane on smaller windows.
 - Select several messages to copy, forward or delete them together
 - Albums shown as a photo grid, voice messages with waveforms
 - Multi-line composer with per-chat drafts, mentions, emoji, bot-command
-  and hashtag autocomplete
+  and hashtag autocomplete; it tells you when you cannot write in a chat
+  (no rights, restricted, slow mode countdown) and offers Join or Mute
+  where that applies
+- Text formatting with shortcuts: bold, italic, underline,
+  strikethrough, spoiler, code and links (`Ctrl B`, `Ctrl I`, `Ctrl U`,
+  `Ctrl Shift X`, `Ctrl Shift P`, `Ctrl Shift M`, `Ctrl K`)
+- Voice messages: hold the mic to record, release to send, click to
+  record hands-free, slide left to cancel
+- Send as yourself or as one of your channels where Telegram allows it
+- Paste copied files to send them
+- Search inside a chat (`Ctrl F`) with a sender filter, match counter
+  and older/newer navigation
 - Reply, edit, forward, copy, delete, pin and unpin, report and translate
   messages
 - Reactions
