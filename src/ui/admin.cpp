@@ -387,8 +387,9 @@ std::string untilLabel(int64_t untilDate, int64_t now) {
         return "Forever";
     int64_t left = untilDate - now;
     if (left < 3600) return "For " + plural((int)((left + 59) / 60), "more minute", "more minutes");
-    if (left < 86400) return "For " + plural((int)((left + 3599) / 3600), "more hour", "more hours");
-    if (left < 7 * 86400) return "For " + plural((int)((left + 86399) / 86400), "more day", "more days");
+    if (left < 86400 - 1800)
+        return "For " + plural((int)((left + 3599) / 3600), "more hour", "more hours");
+    if (left < 7 * 86400) return "For " + plural((int)((left + 43199) / 86400), "more day", "more days");
     return "Until " + dateLabel(untilDate);
 }
 
@@ -736,7 +737,7 @@ const std::vector<int> &expiryPresets() {
 }
 
 const std::vector<int> &usageLimitPresets() {
-    static const std::vector<int> v = {1, 10, 50, 100, 0};
+    static const std::vector<int> v = {10, 50, 100, 0};
     return v;
 }
 

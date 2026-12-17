@@ -79,7 +79,7 @@ struct View {
     bool linkDraftNew = false;
     char linkName[kLinkNameMax * 4 + 1] = "";
     int expiryIndex = 3;        // expiryPresets(): Never
-    int limitIndex = 4;         // usageLimitPresets(): No limit
+    int limitIndex = 3;         // usageLimitPresets(): No limit
     std::string linkMembersOf;  // the link whose members are listed
     // Join requests
     char requestSearch[128] = "";

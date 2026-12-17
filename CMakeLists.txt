@@ -712,8 +712,9 @@ if(BUILD_TESTING)
     # permissions, admins, removed / restricted users, invite links,
     # join requests, admin log; TDLib request shapes).
     add_executable(test_groups_admin tests/test_groups_admin.cpp
-                   src/ui/admin.cpp
-                   src/data/model.cpp src/data/secret_chat.cpp
+                   src/ui/admin.cpp src/ui/admin_view.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
                    src/tdlib_client.cpp)
     target_include_directories(test_groups_admin PRIVATE src)
     target_compile_options(test_groups_admin PRIVATE -Wall -Wextra)

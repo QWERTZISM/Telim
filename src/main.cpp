@@ -4188,7 +4188,7 @@ void runBatch6Debug(cui_ctx *ui) {
         g_admin.linkDraftNew = true;
         std::snprintf(g_admin.linkName, sizeof g_admin.linkName, "%s", "Sunday brunch");
         g_admin.expiryIndex = 2;
-        g_admin.limitIndex = 2;
+        g_admin.limitIndex = 1;
         g_admin.stack.push_back(ad::Screen::LinkEdit);
     } else if (d == "link-members") {
         manage(ad::Screen::Links);

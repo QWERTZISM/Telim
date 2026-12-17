@@ -126,6 +126,8 @@ bool linkButton(cui_ctx *ui, const char *icon, const char *label, bool danger = 
 
 std::string nameOf(const data::Session &s, int64_t id, const std::string &fb = {}) {
     if (const data::Peer *p = s.peer(id); p && !p->name.empty()) return p->name;
+    // A private chat's id is the user's id (TDLib; the mock follows it).
+    if (const data::Chat *c = s.chat(id); c && c->kind == "Chat" && !c->title.empty()) return c->title;
     if (!fb.empty()) return fb;
     return "User " + std::to_string(id);
 }
@@ -546,13 +548,18 @@ bool applyFrame(View &v, data::Session &session, const Json &frame) {
                     v.toast = "Request sent. You'll join once an admin approves it.";
                     v.joinOpen = false;
                 }
+            } else if (type == "chatJoinResultDeclined") {
+                v.joinError = "Your request to join was declined.";
+            } else if (type == "chatJoinResultGuardBotApprovalRequired") {
+                v.joinError = "This chat asks a bot to approve new members; open the chat's bot to continue.";
             } else {
                 v.joinOpen = false;
-                if (const Json *c = frame.find("chat_id")) v.openChatId = c->asInt();
-                if (frame.tdType() == "chatJoinResultRequestSent")
+                if (type == "chatJoinResultRequestSent") {
                     v.toast = "Request sent. You'll join once an admin approves it.";
-                else
+                } else {
+                    if (const Json *c = frame.find("chat_id")) v.openChatId = c->asInt();
                     v.toast = "Joined";
+                }
             }
             break;
         case Purpose::Op:
@@ -1072,8 +1079,12 @@ void drawAdminEdit(Ctx &c) {
     f.justify = CUI_JUSTIFY_END;
     f.pad_top = 8;
     cui_box_begin(ui, &f);
-    if (!v.adminDraftNew && button(ui, "Dismiss admin", CUI_BUTTON_GHOST))
-        confirmAsk(v, Confirm::DismissAdmin, a.name, 0, a.userId);
+    if (!v.adminDraftNew) {
+        cui_button_opts db{};
+        db.variant = CUI_BUTTON_GHOST;
+        db.color = CUI_COLOR_DANGER;
+        if (cui_button_ex(ui, "Dismiss admin", &db)) confirmAsk(v, Confirm::DismissAdmin, a.name, 0, a.userId);
+    }
     cui_spacer(ui);
     bool titleTooLong = (int)std::strlen(v.adminTitle) > kAdminTitleMax;
     if (button(ui, v.adminDraftNew ? "Make admin" : "Save", CUI_BUTTON_PRIMARY, titleTooLong)) {
@@ -1210,8 +1221,12 @@ void drawRestrictEdit(Ctx &c) {
     f.width = CUI_FILL;
     f.pad_top = 8;
     cui_box_begin(ui, &f);
-    if (button(ui, "Remove from chat", CUI_BUTTON_GHOST))
-        confirmAsk(v, Confirm::RemoveUser, r.name, 0, r.userId);
+    {
+        cui_button_opts db{};
+        db.variant = CUI_BUTTON_GHOST;
+        db.color = CUI_COLOR_DANGER;
+        if (cui_button_ex(ui, "Remove from chat", &db)) confirmAsk(v, Confirm::RemoveUser, r.name, 0, r.userId);
+    }
     cui_spacer(ui);
     if (button(ui, "Save", CUI_BUTTON_PRIMARY)) {
         int dur = restrictDurations()[(size_t)v.restrictDuration];
@@ -1289,7 +1304,7 @@ void drawLinks(Ctx &c) {
         v.linkDraftNew = true;
         v.linkName[0] = 0;
         v.expiryIndex = 3;
-        v.limitIndex = 4;
+        v.limitIndex = 3;
         push(v, Screen::LinkEdit, c.session, c.api, c.mock);
     }
     auto rows = [&](bool revoked) {
@@ -1309,8 +1324,9 @@ void drawLinks(Ctx &c) {
                     v.linkDraft = l;
                     v.linkDraftNew = false;
                     std::snprintf(v.linkName, sizeof v.linkName, "%s", l.name.c_str());
-                    v.expiryIndex = l.expirationDate ? 2 : 3;
-                    v.limitIndex = 4;
+                    // -1: keep the link's own expiry / limit (not a preset).
+                    v.expiryIndex = l.expirationDate ? -1 : 3;
+                    v.limitIndex = l.memberLimit ? -1 : 3;
                     for (size_t i = 0; i < usageLimitPresets().size(); i++)
                         if (usageLimitPresets()[i] == l.memberLimit) v.limitIndex = (int)i;
                     push(v, Screen::LinkEdit, c.session, c.api, c.mock);
@@ -1357,14 +1373,18 @@ void drawLinkEdit(Ctx &c) {
     io.placeholder = "Only admins see it";
     io.width = CUI_FILL;
     cui_input_ex(ui, "link-name", v.linkName, sizeof v.linkName, &io);
+    // Presets as a segmented row. A link whose own expiry / limit isn't
+    // a preset (index -1) gets it as a leading "current" segment.
     auto segs = [&](const char *caption, const char *id, const std::vector<int> &vals, bool expiry,
-                    int *index) {
+                    int *index, const std::string &current) {
         sectionBegin(ui, caption);
         cui_box b{};
         b.pad = 10;
         b.width = CUI_FILL;
         cui_box_begin(ui, &b);
         std::vector<std::string> labels;
+        const bool custom = *index < 0;
+        if (custom) labels.push_back(current);
         for (int x : vals)
             labels.push_back(expiry ? (x ? durationLabel(x) : std::string("Never"))
                                     : (x ? std::to_string(x) : std::string("No limit")));
@@ -1373,19 +1393,23 @@ void drawLinkEdit(Ctx &c) {
         cui_segmented_opts so{};
         so.full_width = true;
         so.size = CUI_SIZE_SM;
-        cui_segmented_ex(ui, id, ptrs.data(), (int)ptrs.size(), index, &so);
+        int shown = custom ? 0 : *index;
+        if (cui_segmented_ex(ui, id, ptrs.data(), (int)ptrs.size(), &shown, &so)) {
+            if (!custom) *index = shown;
+            else if (shown > 0) *index = shown - 1;
+        }
         cui_box_end(ui);
         sectionEnd(ui);
     };
-    segs("Limit by time", "link-expiry", expiryPresets(), true, &v.expiryIndex);
-    if (!l.expirationDate || v.expiryIndex != 2 || v.linkDraftNew) {
-    } else {
-        note(ui, "Currently expires " + clock(l.expirationDate) + ".");
-    }
+    segs("Limit by time", "link-expiry", expiryPresets(), true, &v.expiryIndex,
+         l.expirationDate ? clock(l.expirationDate) : std::string());
     if (!l.createsJoinRequest) {
-        segs("Limit number of uses", "link-limit", usageLimitPresets(), false, &v.limitIndex);
+        segs("Limit number of uses", "link-limit", usageLimitPresets(), false, &v.limitIndex,
+             std::to_string(l.memberLimit));
     }
-    int limit = l.createsJoinRequest ? 0 : usageLimitPresets()[(size_t)v.limitIndex];
+    int limit = l.createsJoinRequest ? 0
+                : v.limitIndex < 0   ? l.memberLimit
+                                     : usageLimitPresets()[(size_t)v.limitIndex];
     std::string err = linkDraftError(v.linkName, limit, l.createsJoinRequest);
     if (!err.empty()) note(ui, err);
     cui_box f{};
@@ -1394,13 +1418,19 @@ void drawLinkEdit(Ctx &c) {
     f.width = CUI_FILL;
     f.pad_top = 8;
     cui_box_begin(ui, &f);
-    if (!v.linkDraftNew && button(ui, "Revoke link", CUI_BUTTON_GHOST))
-        confirmAsk(v, Confirm::RevokeLink, linkTitle(l), 0, 0, l.link);
+    if (!v.linkDraftNew) {
+        cui_button_opts db{};
+        db.variant = CUI_BUTTON_GHOST;
+        db.color = CUI_COLOR_DANGER;
+        if (cui_button_ex(ui, "Revoke link", &db)) confirmAsk(v, Confirm::RevokeLink, linkTitle(l), 0, 0, l.link);
+    }
     cui_spacer(ui);
     if (button(ui, v.linkDraftNew ? "Create link" : "Save", CUI_BUTTON_PRIMARY, !err.empty())) {
-        int exp = expiryPresets()[(size_t)v.expiryIndex];
-        int64_t expDate = exp ? now() + exp : 0;
-        if (!v.linkDraftNew && v.expiryIndex == 2 && l.expirationDate) expDate = l.expirationDate;
+        int64_t expDate = l.expirationDate;
+        if (v.expiryIndex >= 0) {
+            int exp = expiryPresets()[(size_t)v.expiryIndex];
+            expDate = exp ? now() + exp : 0;
+        }
         if (c.mock) {
             l.name = v.linkName;
             l.expirationDate = expDate;
@@ -1910,7 +1940,8 @@ void drawCreate(cui_ctx *ui, View &v, data::Session &session, ApiWrap &api, bool
     cui_box_end(ui);
     cui_box_end(ui);
     cui_input_opts pio{};
-    pio.label = "Photo (optional image file)";
+    pio.label = "Photo (optional)";
+    pio.placeholder = "Path to an image file";
     pio.icon = CUI_ICON_CAMERA;
     pio.width = CUI_FILL;
     cui_input_ex(ui, "create-photo", v.createPhoto, sizeof v.createPhoto, &pio);
@@ -2075,8 +2106,14 @@ void drawJoin(cui_ctx *ui, View &v, data::Session &session, ApiWrap &api, bool m
         dd.width = CUI_FILL;
         cui_text_ex(ui, p.description.c_str(), &dd);
     }
-    if (p.createsJoinRequest)
-        txt(ui, "An admin has to approve your request.", 12, CUI_COLOR_TEXT_SECONDARY);
+    if (p.createsJoinRequest) {
+        cui_text_opts ro{};
+        ro.size = 12;
+        ro.color = CUI_COLOR_TEXT_SECONDARY;
+        ro.align = CUI_TEXT_CENTER;
+        ro.width = CUI_FILL;
+        cui_text_ex(ui, "An admin has to approve your request.", &ro);
+    }
     if (!v.joinError.empty()) txt(ui, v.joinError, 12, CUI_COLOR_DANGER);
     cui_box_end(ui);
     cui_dialog_footer_begin(ui);

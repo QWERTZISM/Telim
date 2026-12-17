@@ -13,7 +13,10 @@
 
 #include "data/model.h"
 #include "json.h"
+#include "apiwrap/api_wrap.h"
+#include "tdlib_client.h"
 #include "ui/admin.h"
+#include "ui/admin_view.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -669,6 +672,196 @@ void testMock() {
     CHECK(ch.settings.reactions == ad::Reactions::Some && ch.settings.reactionEmoji.size() == 3);
 }
 
+
+// The view's TDLib routing (live mode, no server: TdClient hands out
+// @extra ids and the test answers them).
+int64_t extraFor(const ad::View &v, ad::Purpose p) {
+    for (const auto &kv : v.inflight)
+        if (kv.second.purpose == p) return kv.first;
+    return 0;
+}
+Json answer(const std::string &body, int64_t extra) {
+    Json j = parse(body);
+    j.set("@extra", Json::makeInt(extra));
+    return j;
+}
+
+void testViewRouting() {
+    Session s = makeSession();
+    telim::data::Chat c;
+    c.id = -100777;
+    c.title = "Weekend Club";
+    c.kind = "Group";
+    c.supergroupId = 777;
+    c.memberStatus = 2;
+    s.addChat(c);
+    telim::TdClient td;
+    telim::ApiWrap api(td, s);
+    ad::View v;
+    CHECK(ad::canManage(c));
+    telim::data::Chat member = c;
+    member.memberStatus = 1;
+    CHECK(!ad::canManage(member));
+    telim::data::Chat priv = c;
+    priv.kind = "Chat";
+    priv.memberStatus = 3;
+    CHECK(!ad::canManage(priv));
+
+    ad::openManage(v, c, s, api, false);
+    CHECK(v.open && v.stack.size() == 1 && v.stack[0] == ad::Screen::Edit);
+    CHECK(v.loading);
+    CHECK(v.inflight.size() == 3);
+    int64_t eChat = extraFor(v, ad::Purpose::Chat);
+    int64_t eSg = extraFor(v, ad::Purpose::Supergroup);
+    int64_t eFull = extraFor(v, ad::Purpose::FullInfo);
+    CHECK(eChat && eSg && eFull);
+    // Unrelated frames are not consumed.
+    CHECK(!ad::applyFrame(v, s, answer(R"({"@type":"ok"})", 999999)));
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chat","id":-100777,"title":"Weekend Club",
+      "type":{"@type":"chatTypeSupergroup","supergroup_id":777,"is_channel":false},
+      "permissions":{"@type":"chatPermissions","can_send_basic_messages":true}})", eChat)));
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"supergroup","id":777,"member_count":9,
+      "usernames":{"active_usernames":["weekendclub"]},
+      "status":{"@type":"chatMemberStatusAdministrator","rights":{"can_promote_members":true,"can_change_info":true}}})", eSg)));
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"supergroupFullInfo","description":"Hikes","slow_mode_delay":30,
+      "administrator_count":2})", eFull)));
+    CHECK(!v.loading && v.inflight.empty());
+    CHECK(v.edit.loaded && v.edit.description == "Hikes" && v.edit.slowModeDelay == 30);
+    CHECK(v.edit.username == "weekendclub" && v.wantPublic);
+    CHECK(std::string(v.titleBuf) == "Weekend Club" && std::string(v.userBuf) == "weekendclub");
+    CHECK(v.data[c.id].settings.myRights.promoteMembers);
+
+    // Opening on a list screen loads it.
+    ad::openManage(v, c, s, api, false, ad::Screen::Admins);
+    CHECK(v.stack.size() == 2 && v.stack.back() == ad::Screen::Admins);
+    int64_t eAdm = extraFor(v, ad::Purpose::Admins);
+    CHECK(eAdm != 0);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatMembers","members":[
+      {"member_id":{"@type":"messageSenderUser","user_id":101},"status":{"@type":"chatMemberStatusCreator"}},
+      {"member_id":{"@type":"messageSenderUser","user_id":102},"status":{"@type":"chatMemberStatusAdministrator","can_be_edited":true,"rights":{}}}]})", eAdm)));
+    CHECK(v.data[c.id].admins.size() == 2 && v.data[c.id].admins[0].isOwner);
+    ad::openManage(v, c, s, api, false, ad::Screen::Links);
+    int64_t eLinks = extraFor(v, ad::Purpose::Links);
+    int64_t eRev = extraFor(v, ad::Purpose::RevokedLinks);
+    CHECK(eLinks && eRev);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatInviteLinks","invite_links":[{"invite_link":"https://t.me/+p","is_primary":true}]})", eLinks)));
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatInviteLinks","invite_links":[{"invite_link":"https://t.me/+r","is_revoked":true}]})", eRev)));
+    CHECK(v.data[c.id].links.size() == 2 && v.data[c.id].links[0].isPrimary);
+    ad::openManage(v, c, s, api, false, ad::Screen::Requests);
+    int64_t eReq = extraFor(v, ad::Purpose::Requests);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"error","code":400,"message":"CHAT_ADMIN_REQUIRED"})", eReq)));
+    CHECK(v.toast.find("CHAT_ADMIN_REQUIRED") != std::string::npos);
+    v.toast.clear();
+    ad::openManage(v, c, s, api, false, ad::Screen::Log);
+    int64_t eLog = extraFor(v, ad::Purpose::Log);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatEvents","events":[{"id":1,"date":1,
+      "member_id":{"@type":"messageSenderUser","user_id":101},"action":{"@type":"chatEventMemberLeft"}}]})", eLog)));
+    CHECK(v.data[c.id].events.size() == 1 && v.data[c.id].events[0].text == "Alex Morgan left the chat");
+
+    // Pending join requests: observed, not consumed.
+    CHECK(!ad::applyFrame(v, s, parse(R"({"@type":"updateChatPendingJoinRequests","chat_id":-100777,
+      "pending_join_requests":{"total_count":2,"user_ids":[140,141]}})")));
+    CHECK(ad::pendingCount(v, -100777) == 2);
+    CHECK(!ad::applyFrame(v, s, parse(R"({"@type":"updateChatPendingJoinRequests","chat_id":-100777,"pending_join_requests":null})")));
+    CHECK(ad::pendingCount(v, -100777) == 0);
+    CHECK(!ad::applyFrame(v, s, parse(R"({"@type":"updateNewChat","chat":{"id":-5,"pending_join_requests":{"total_count":1,"user_ids":[140]}}})")));
+    CHECK(ad::pendingCount(v, -5) == 1);
+
+    // Create: the follow-ups wait for the chat id.
+    v.createdDraft = ad::CreateDraft{};
+    v.createdDraft.kind = ad::ChatKind::Channel;
+    v.createdDraft.title = "News";
+    v.createdDraft.members = {101};
+    v.createdDraft.isPublic = true;
+    v.createdDraft.username = "weekend_news";
+    ad::InFlight cf;
+    cf.purpose = ad::Purpose::Create;
+    v.inflight[5000] = cf;
+    v.creating = true;
+    v.createOpen = true;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chat","id":-100555,"type":{"@type":"chatTypeSupergroup","supergroup_id":555,"is_channel":true}})", 5000)));
+    CHECK(!v.creating && !v.createOpen && v.openChatId == -100555);
+    CHECK(v.followUps.size() == 2 && v.followChatId == -100555);
+    CHECK(v.followUps[1].tdType() == "setSupergroupUsername" && num(v.followUps[1], "supergroup_id") == 555);
+    CHECK(v.toast == "Channel created");
+    v.inflight[5001] = cf;
+    v.createOpen = true;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"error","message":"USERNAME_OCCUPIED"})", 5001)));
+    CHECK(v.createError == "USERNAME_OCCUPIED" && v.createOpen);
+
+    // Join by link.
+    ad::openJoin(v, "not a link", s, api, false);
+    CHECK(v.joinOpen && v.joinError == "This isn't an invite link." && !v.previewLoaded);
+    ad::openJoin(v, "t.me/+AbCdEf123456", s, api, false);
+    CHECK(v.joinLink == "https://t.me/+AbCdEf123456" && v.joinError.empty());
+    int64_t eCheck = extraFor(v, ad::Purpose::CheckLink);
+    CHECK(eCheck != 0);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatInviteLinkInfo","chat_id":0,"title":"Trails",
+      "type":{"@type":"inviteLinkChatTypeSupergroup"},"member_count":12,"creates_join_request":true})", eCheck)));
+    CHECK(v.previewLoaded && v.preview.title == "Trails" && v.preview.createsJoinRequest);
+    // Already a member: the box closes and the chat opens.
+    ad::openJoin(v, "t.me/+AbCdEf123456", s, api, false);
+    eCheck = extraFor(v, ad::Purpose::CheckLink);
+    v.openChatId = 0;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatInviteLinkInfo","chat_id":-100777,"title":"Weekend Club"})", eCheck)));
+    CHECK(!v.joinOpen && v.openChatId == -100777);
+    ad::openJoin(v, "t.me/+AbCdEf123456", s, api, false);
+    eCheck = extraFor(v, ad::Purpose::CheckLink);
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"error","message":"INVITE_HASH_EXPIRED"})", eCheck)));
+    CHECK(v.joinError == "This invite link has expired.");
+    ad::InFlight jf;
+    jf.purpose = ad::Purpose::Join;
+    v.inflight[6000] = jf;
+    v.joinOpen = true;
+    v.openChatId = 0;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatJoinResultSuccess","chat_id":-100999})", 6000)));
+    CHECK(!v.joinOpen && v.openChatId == -100999);
+    v.inflight[6001] = jf;
+    v.joinOpen = true;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatJoinResultRequestSent"})", 6001)));
+    CHECK(!v.joinOpen && v.toast.find("Request sent") == 0);
+    v.inflight[6002] = jf;
+    v.joinOpen = true;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatJoinResultDeclined"})", 6002)));
+    CHECK(v.joinOpen && v.joinError.find("declined") != std::string::npos);
+
+    // Ops report failures with what they were doing.
+    ad::InFlight of;
+    of.purpose = ad::Purpose::Op;
+    of.label = "dismiss the admin";
+    v.inflight[7000] = of;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"error","message":"RIGHT_FORBIDDEN"})", 7000)));
+    CHECK(v.toast == "Couldn't dismiss the admin: RIGHT_FORBIDDEN");
+    // Revoke merges the new primary.
+    ad::InFlight rf;
+    rf.purpose = ad::Purpose::Revoked;
+    rf.chatId = c.id;
+    v.inflight[7001] = rf;
+    CHECK(ad::applyFrame(v, s, answer(R"({"@type":"chatInviteLinks","invite_links":[
+      {"invite_link":"https://t.me/+p","is_primary":true,"is_revoked":true},
+      {"invite_link":"https://t.me/+p2","is_primary":true,"date":5}]})", 7001)));
+    CHECK(v.data[c.id].links[0].link == "https://t.me/+p2" && v.toast == "Link revoked");
+
+    // Mock: pending seeded from the mock world.
+    ad::View mv;
+    telim::data::Chat wc;
+    wc.id = -12;
+    wc.title = "Weekend Club";
+    wc.kind = "Group";
+    wc.memberStatus = 3;
+    s.addChat(wc);
+    ad::seedMockPending(mv, s, -12);
+    CHECK(ad::pendingCount(mv, -12) == 3);
+    ad::openManage(mv, wc, s, api, true);
+    CHECK(mv.inflight.empty() && mv.edit.loaded && !mv.data[-12].links.empty());
+    ad::openCreate(mv, ad::ChatKind::Channel);
+    CHECK(mv.createOpen && mv.createStep == 1);
+    ad::openCreate(mv, ad::ChatKind::BasicGroup);
+    CHECK(mv.createStep == 0);
+    for (int i = 0; i <= (int)ad::Screen::Log; i++)
+        CHECK(std::strlen(ad::screenTitle((ad::Screen)i, false)) > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -684,6 +877,7 @@ int main() {
     testLog();
     testConfirms();
     testMock();
+    testViewRouting();
     std::printf("groups_admin: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
