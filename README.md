@@ -97,6 +97,12 @@ an overlay panel and then a single pane on smaller windows.
   and delete topics where your rights allow
 - Saved Messages as chats grouped by where each message came from, with
   pinning, deleting a chat, and tags you can name and filter by
+- Emoji, sticker and GIF panel in the composer: emoji by category with
+  skin tones, recently used and keyword search; recent, favourite,
+  installed and trending stickers with search, and sticker sets you can
+  add, remove or archive; saved GIFs and GIF search
+- Animated stickers (including video stickers) and custom emoji in
+  messages
 
 **Media**
 - Photo viewer with zoom and pan, album navigation and saving
@@ -158,13 +164,16 @@ an overlay panel and then a single pane on smaller windows.
   (building it also needs gperf)
 - Your own Telegram API credentials (see [Configuration](#configuration))
 - Optional: `tesseract-ocr` for text recognition in photos
+- Optional: rlottie (`librlottie-dev`) for animated stickers; without it
+  they show as still images, and a colour emoji font (e.g.
+  `fonts-noto-color-emoji`) for emoji
 
 On Debian or Ubuntu:
 
 ```sh
 sudo apt install build-essential cmake git gperf libx11-dev libssl-dev zlib1g-dev \
     libavformat-dev libavcodec-dev libswscale-dev libswresample-dev \
-    libavfilter-dev libavutil-dev libpulse-dev
+    libavfilter-dev libavutil-dev libpulse-dev librlottie-dev fonts-noto-color-emoji
 ```
 
 ## Build and install

@@ -989,7 +989,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     // Session's saved animations (boxes-A); a GIF choice is returned
     // for main.cpp to send via sendInlineQueryResultMessage (inline)
     // or ApiWrap::sendAnimation (saved).
-    if (state.pickerOpen) {
+    if (state.pickerOpen && !state.pickerPopover) {
         chathelpers::GifTabInput gifInput;
         const chathelpers::GifTabInput *gifPtr = nullptr;
         if (state.gifTab) {
@@ -1371,10 +1371,11 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         }
         cui_button_opts ebo{};
         ebo.tooltip = "Emoji and stickers";
-        ebo.selected = state.pickerOpen;
-        if (telim::fluid_assets::icon_button(ui, "emoji", CUI_ICON_SMILE, dark,
-                                             &ebo))
-            state.pickerOpen = !state.pickerOpen;
+        ebo.selected = state.pickerPopover ? state.pickerPopoverOpen : state.pickerOpen;
+        const bool emojiClicked =
+            telim::fluid_assets::icon_button(ui, "emoji", CUI_ICON_SMILE, dark, &ebo);
+        if (state.pickerPopover) state.pickerPopover(ui, emojiClicked);
+        else if (emojiClicked) state.pickerOpen = !state.pickerOpen;
         hasText = state.draftBuf[0] != '\0';
         if (!hasText && state.editingMessageId == 0) {
             // Mic inside the field: press and hold to record.

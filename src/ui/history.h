@@ -139,6 +139,12 @@ struct HistoryState {
     // edited (0 = composing new).
     chathelpers::PickerState picker;
     bool pickerOpen = false;
+    // Batch 8: the stickers / emoji / GIF popover (stickers_view), drawn
+    // by main.cpp right after the composer's emoji button so it anchors
+    // to it; `toggled` = the button was clicked this frame. When set,
+    // the older picker dialog above is not drawn.
+    std::function<void(cui_ctx *ui, bool toggled)> pickerPopover;
+    bool pickerPopoverOpen = false;
     bool connected = false;
     int64_t editingMessageId = 0;
     // In-chat search (completion tranche, history-part-view.md §5:
@@ -165,6 +171,9 @@ struct HistoryState {
     // and must not run per frame. Unset = no thumbnails drawn.
     std::function<cui_texture(cui_ctx *ui, const data::Message &m)>
         mediaThumbnailFor;
+    // Batch 8: a custom emoji's texture (0 = not ready: the alt text is
+    // drawn). Wired by main.cpp to the sticker cache.
+    std::function<cui_texture(cui_ctx *ui, int64_t customEmojiId)> customEmojiTexture;
     // ---- batch 2: virtualised list, jump, selection, typing, drafts
     // The message list is a Telim-owned widget (ui/history_view.cpp):
     // one canvas, rows measured on demand, only visible rows (+400 px

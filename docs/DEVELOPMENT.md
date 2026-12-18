@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Forum batch 7](#forum-batch-7--forum-topics-and-saved-messages-topics-18-dec-2026)
-  — the latest tranche; batches 6 to 1 follow it
+- [Stickers batch 8](#stickers-batch-8--stickers-emoji-and-gifs-19-dec-2026)
+  — the latest tranche; batches 7 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -54,6 +54,137 @@ specific screen at startup for screenshots, e.g.
 `TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Stickers batch 8 — stickers, emoji and GIFs (19 Dec 2026)
+
+Branch `feature/stickers-emoji`, cut from `main` at `dba01aa` (after
+PR #13). Implements roadmap batch 8 from the 16 Dec gap audit. TDLib
+calls were checked against `td_api.tl` on tdlib/td master (19 Dec
+2026); the exact signatures are listed at the top of
+`src/ui/stickers.h`. tdesktop was read as behaviour reference only
+(tabbed selector, stickers / emoji / GIF list widgets, sticker set
+box); no code copied.
+
+**Layout:** `src/ui/stickers.{h,cpp}` is the logic half (sticker, set
+and animation parsing, the sticker store and its updates, set box
+actions, emoji categories / skin tones / search, the custom emoji and
+frame caches, every request shape, mock data; no drawing).
+`src/ui/stickers_view.{h,cpp}` draws the popover and the set box and
+routes TDLib answers (`applyFrame`: answers consumed, sticker / saved
+animation / file updates observed). `src/media/sticker_anim.{h,cpp}`
+decodes stickers: TGS through rlottie, WEBM and WEBP through FFmpeg.
+The composer's emoji button now opens the popover through
+`HistoryState::pickerPopover` (main.cpp draws it right after the
+button so it anchors there); the older picker dialog in
+`chat_helpers` stays as the fallback when no popover is wired, and the
+older debug switches (`TELIM_DEBUG_GIFS`, `TELIM_DEBUG_STICKERS`) now
+open the popover.
+
+**Picker popover (Fluid):** a CUI popover above the emoji button,
+384 wide, panel radius 16 (`radius_panel` from the Fluid theme), pill
+tabs Emoji / Stickers / GIFs, a search field and a 300 px grid. Arrow
+keys move a 2 px focus ring (Fluid `focus` token) over the grid and
+Enter picks; Escape or a click outside closes it. Emoji stay open
+for several picks and go into the draft; a sticker or GIF sends and
+closes the panel (with the reply being composed, if any).
+
+**Emoji:** eight categories (about 450 emoji) with a category strip,
+recently used (32, newest first, stored without skin tone), a skin
+tone switch (five Fitzpatrick tones for hands and people; the
+modifier replaces a VS16), and search: `searchEmojis` keywords from
+the server first, then Telim's keyword table and category names.
+
+**Stickers:** a section strip, then Recently used, Favourites and the
+installed sets in TDLib's order, then Trending with Add buttons.
+Live: `getInstalledStickerSets`, then `getStickerSet` for each set
+(up to eight per frame), `getRecentStickers`, `getFavoriteStickers`,
+`getTrendingStickerSets`; `updateRecentStickers`,
+`updateFavoriteStickers`, `updateInstalledStickerSets` and
+`updateTrendingStickerSets` keep the lists in step and refetch when an
+update names a sticker or set not seen yet. Search (debounced 400 ms)
+sends `searchStickers` (emoji or keywords) and `searchStickerSets`;
+installed sets matching the title are added locally. Right-click on a
+sticker: Add to / Remove from Favourites (optimistic, reverted on an
+error) and View sticker set. The set box shows the whole set with Add
+stickers, Remove, Archive or Unarchive (`changeStickerSet`; own sets
+only archive); clicking a sticker there sends it. Sends use
+`inputMessageSticker` through the new `ApiWrap::sendPrepared` (local
+echo + send tracking) with `update_order_of_installed_sticker_sets`,
+followed by `addRecentSticker`.
+
+**GIFs:** saved GIFs (`getSavedAnimations`, kept in step with
+`updateSavedAnimations`) and search through the inline GIF bot: the
+username comes from the `animation_search_bot_username` option (`gif`
+by default), resolved once with `searchPublicChat`; queries go to
+`getInlineQueryResults` (debounced, Load more with `next_offset`; an
+empty query shows the bot's trending GIFs). A GIF sends with
+`sendInlineQueryResultMessage` (`hide_via_bot`) or, for a saved one,
+`inputMessageAnimation`. Right-click saves or removes it
+(`addSavedAnimation` / `removeSavedAnimation`). Tiles show the
+downloaded thumbnail, else a placeholder with the file name.
+
+**Animated stickers:** TGS (gzip Lottie) render with rlottie linked from
+the system (`librlottie-dev`, pkg-config `rlottie`), never vendored.
+CMake option `TELIM_WITH_RLOTTIE` (default ON); when rlottie is not
+found the build warns and TGS stickers draw their static fallback.
+WEBM stickers decode through the existing FFmpeg frame generator
+(VP9 with alpha via libvpx; the frame rate comes from the container
+duration because packet durations are often missing). Frames are kept
+in a 24 MiB LRU frame cache keyed by file, frame and size; textures
+are capped at 96 (least recently drawn evicted). Files download on
+demand (`downloadFile`, finished via `updateFile`). Stickers in the
+history draw without a bubble at 180 px through the same cache and
+animate.
+
+**Custom emoji:** `textEntityTypeCustomEmoji` is parsed into
+`TextEntity::customEmojiId` and styled `kCustomEmoji` in the rich
+text. The history asks `HistoryState::customEmojiTexture` for each
+one; unknown ids are batched into `getCustomEmojiStickers` (200 per
+request) and kept in a 256-entry LRU cache. Until the sticker is
+known and downloaded, or when it can't be drawn, the entity's own alt
+emoji is drawn as text.
+
+**Fixes on the way:** sticker messages read `sticker.format`
+(`stickerFormatTgs` / `stickerFormatWebm`) instead of the removed
+`is_animated` / `is_video` flags.
+
+**Tests:** `tests/test_stickers_emoji.cpp` (CTest `stickers_emoji`,
+307 checks): sticker / set / animation parsing, store merges, install /
+remove / archive, recent and favourites, every sticker update, set box
+actions, emoji categories (valid UTF-8), skin tones, recent emoji and
+search, custom emoji cache batching / LRU / failures, frame cache
+budget and LRU, inline GIF results, every request shape, picker
+sections and keyboard focus, the mock data, gzip / TGS rendering via
+rlottie (frame count, rate, growth between frames, colour, straight
+alpha), WEBM decoding of a VP9 file generated in the test, still
+stickers with aspect kept, and the view routing (first loads, answers
+consumed, updates observed, error paths, live sends with a local echo
+and `addRecentSticker`, mock sends, debug hooks). `stories_inspector`
+now expects custom emoji to be styled. ctest 51/51.
+
+**Dev overrides (mock):** `TELIM_DEBUG_PICKER=emoji|stickers|gifs|set|
+search` opens Alice's chat with the popover on that tab (search types
+"cat"; set opens the Hello Friends set box). Mock data: four sets
+(Pocket Cats and the animated Bouncy Shapes installed, Hello Friends
+trending, Snack Time archived), recent and favourite stickers, four
+saved GIFs, offline GIF results labelled as a sample, an animated
+sticker and a custom emoji in Alice's chat. The mock animation is
+Telim's own Lottie JSON (a turning, pulsing rounded square).
+
+**Screenshots:** `shots/batch8/` in the build tree (light 1440x900 for
+each tab, the search and the set box; dark for the Stickers tab).
+
+**Limits:** live TDLib paths are untested (mock and request-shape
+tests only), including downloads, `getCustomEmojiStickers` and the GIF
+bot. Emoji need a colour-emoji font (CUI loads the system one; without
+it cells show a neutral placeholder) and CUI cannot raster emoji below
+about 16 px, so the strips draw them at 22 px. GIF tiles show the
+thumbnail only (no inline GIF playback in the panel). The section strip
+clips instead of scrolling when there are many sets. No sticker
+suggestions by emoji while typing, no masks or custom emoji tab in the
+popover, no set reordering, premium stickers are sent like any other.
+Animated stickers and custom emoji always play (there is no
+reduced-motion setting yet).
 
 ## Forum batch 7 — forum topics and Saved Messages topics (18 Dec 2026)
 

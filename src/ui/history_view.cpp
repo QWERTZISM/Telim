@@ -395,6 +395,10 @@ uint64_t rowSignature(const LayoutInput &in) {
         if (in.state && in.state->mediaThumbnailFor && m.hasMedia() &&
             isVisualMedia(m))
             h = hl::hashMix(h, (int64_t)in.state->mediaThumbnailFor(in.ui, m));
+        if (in.state && in.state->customEmojiTexture)
+            for (const data::TextEntity &e : m.entities)
+                if (e.customEmojiId)
+                    h = hl::hashMix(h, (int64_t)in.state->customEmojiTexture(in.ui, e.customEmojiId));
         if (m.senderId != 0 && in.session) {
             const data::Peer *p = in.session->peer(m.senderId);
             h = hl::hashMix(h, p ? p->name : std::string());
@@ -732,6 +736,10 @@ RowLayout layoutRow(const LayoutInput &in) {
 
     // Media.
     bool mediaOnly = false;  // no caption/text under the media
+    // Batch 8: a lone sticker draws without a bubble, at sticker size.
+    const bool stickerOnly = m.media.kind == "sticker" && row.views.size() <= 1 &&
+                             m.text.empty() && m.media.caption.empty();
+    if (stickerOnly) metaC = pal.muted;
     std::string bodyText;
     if (m.hasMedia()) {
         // Album rows collect every item's visual media; the caption is
@@ -753,7 +761,12 @@ RowLayout layoutRow(const LayoutInput &in) {
                 float ar = (m.media.width > 0 && m.media.height > 0)
                                ? (float)m.media.height / (float)m.media.width
                                : 0.66f;
-                gridH = std::clamp(aw * ar, 120.0f, 360.0f);
+                if (m.media.kind == "sticker") {
+                    aw = std::min(180.0f, innerMax);
+                    gridH = aw;
+                } else {
+                    gridH = std::clamp(aw * ar, 120.0f, 360.0f);
+                }
                 cells.push_back(hl::Cell{0, 0, aw, gridH});
             }
             for (size_t i = 0; i < cells.size() && i < items.size(); i++) {
@@ -762,8 +775,15 @@ RowLayout layoutRow(const LayoutInput &in) {
                 cui_texture tex = 0;
                 if (in.state && in.state->mediaThumbnailFor)
                     tex = in.state->mediaThumbnailFor(in.ui, *it);
-                if (tex) {
+                if (tex && it->media.kind == "sticker") {
+                    addImage(inner, r, tex, CUI_CORNERS(0));
+                } else if (tex) {
                     addImage(inner, r, tex, CUI_CORNERS(8));
+                } else if (it->media.kind == "sticker" && !it->media.stickerEmoji.empty()) {
+                    // Not downloaded / decodable yet: the sticker's emoji.
+                    addText(inner, r.x + r.w * 0.5f - 18, r.y + r.h * 0.5f - 20,
+                            it->media.stickerEmoji, CUI_FONT_BODY, 32,
+                            pal.text);
                 } else {
                     addRect(inner, r, CUI_CORNERS(8),
                             mine ? withAlpha(pal.outgoingText, 0.15f) : pal.field);
@@ -942,6 +962,17 @@ RowLayout layoutRow(const LayoutInput &in) {
                     innerHits.push_back(h);
                     continue;
                 }
+                if ((st & richtext::kCustomEmoji) && in.state &&
+                    in.state->customEmojiTexture) {
+                    cui_texture ce = in.state->customEmojiTexture(
+                        in.ui, richtext::customEmojiIdOf(r.url));
+                    if (ce) {
+                        float side = kLineH - 2;
+                        addImage(inner, cui_rect{r.x + (r.w - side) * 0.5f, ly + 1, side, side},
+                                 ce, CUI_CORNERS(0));
+                        continue;
+                    }
+                }
                 addText(inner, r.x, ly + 1 + (kTextSize - fs) * 0.5f, r.text, f,
                         fs, c);
                 // Ink width of the run (trailing spaces excluded) for
@@ -1101,8 +1132,9 @@ RowLayout layoutRow(const LayoutInput &in) {
         else rad.bl = kSenderCorner;
     }
     cui_color bg = mine ? pal.outgoing : pal.incoming;
-    addRect(out.cmds, cui_rect{bx, by, bubbleW, bubbleH}, rad, bg,
-            mine ? cui_color{} : pal.line, mine ? 0 : 1);
+    if (!stickerOnly)
+        addRect(out.cmds, cui_rect{bx, by, bubbleW, bubbleH}, rad, bg,
+                mine ? cui_color{} : pal.line, mine ? 0 : 1);
     Hit bubbleHit;
     bubbleHit.kind = Hit::Bubble;
     bubbleHit.r = cui_rect{bx, by, bubbleW, bubbleH};
