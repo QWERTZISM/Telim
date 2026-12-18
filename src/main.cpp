@@ -114,6 +114,8 @@
 #include "wallet/journal.h"
 #include "ui/webauthn.h"
 #include "ui/window_icon.h"
+#include "ui/bots.h"
+#include "ui/msg_extras.h"
 
 namespace {
 
@@ -737,6 +739,7 @@ void seedMockBatch5() {
 }
 
 void seedMockBatch9();  // batch 9: settings + notification mock data
+void seedMockBatch10();  // batch 10: translation, transcription, bots
 
 void seedMockData() {
     int64_t mon = daysSinceWeekday(1);  // Monday
@@ -1391,6 +1394,7 @@ void seedMockData() {
     seedMockBatch5();
     seedMockBatch7();
     seedMockBatch9();
+    seedMockBatch10();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -1433,6 +1437,16 @@ telim::boxesb::RingtonesState g_ringtonesBox;
 telim::boxesb::SelfDestructState g_selfDestructBox;
 telim::boxesb::UsernameState g_usernameBox;
 telim::boxesb::TranslateState g_translateBox;
+// Batch 10: chat translation / transcription / sponsored messages and
+// bots (start, info card, menu button, callbacks, inline mode).
+telim::msgx::State g_msgx;
+telim::bots::State g_bots;
+std::string g_debugTranslate, g_debugTranscribe, g_debugBot;
+bool g_debugSponsored = false;
+int g_debugBatch10Frames = 0;
+constexpr int64_t kMockNoticias = -14;   // Spanish channel (translate, ad)
+constexpr int64_t kMockHelperBot = -15;  // mock bot
+constexpr int64_t kMockMia = -16;        // voice + round video
 telim::boxesb::UrlAuthState g_urlAuthBox;
 int64_t g_gifBotRequestExtra = 0;  // @extra of searchPublicChat (GIF bot)
 fluid::ChatFilter g_lastSyncedFilter = fluid::ChatFilter::All;
@@ -1530,6 +1544,80 @@ std::vector<Json> g_notifyIncoming;  // updateNewMessage messages
 std::vector<std::pair<int64_t, int64_t>> g_notifyReads;  // chat, last read
 int64_t g_colorSchemeAskedAt = 0;
 int g_systemColorScheme = 0;  // portal value (0 = unknown)
+
+// Batch 10 mock data: a Spanish channel the server marks translatable
+// (translate bar, sponsored message), a bot with a description,
+// commands and a web-app menu button (empty chat: info card + Start),
+// and a private chat with a voice message and a round video.
+void seedMockBatch10() {
+    const auto &es = telim::msgx::mockSpanishPosts();
+    std::vector<telim::data::Message> posts;
+    for (size_t i = 0; i < es.size(); i++)
+        posts.push_back(mockMsg((int64_t)i + 1, es[i].c_str(), false,
+                                mockDate(0, 8 + (int)i, 5), ""));
+    addMockChat(kMockNoticias, "Noticias Telim", "Channel", "86K subscribers", 4, false,
+                false, posts);
+    if (telim::data::Chat *c = g_session.chat(kMockNoticias)) {
+        c->memberStatus = 1;
+        for (auto &m : c->messages) m.isChannelPost = true;
+    }
+    g_msgx.chats[kMockNoticias].known = true;
+    g_msgx.chats[kMockNoticias].translatable = true;
+    // English channel, also translatable: no bar (already English).
+    g_msgx.chats[-4].known = true;
+    g_msgx.chats[-4].translatable = true;
+
+    telim::data::Peer bot;
+    bot.id = kMockHelperBot;
+    bot.name = "Telim Helper";
+    bot.username = "telimhelperbot";
+    bot.isBot = true;
+    g_session.upsertPeer(bot);
+    addMockChat(kMockHelperBot, "Telim Helper", "Bot", "bot", 0, false, false, {});
+    telim::bots::BotInfo info;
+    info.loaded = true;
+    info.shortDescription = "Looks things up, converts units and shares pictures.";
+    info.description =
+        "I look up words, convert units and find pictures for your chats.\n\n"
+        "Type /help to see what I can do, or use me inline in any chat: "
+        "@telimhelperbot cats";
+    info.menuText = "Open app";
+    info.menuUrl = "https://example.org/telim-helper";
+    const char *cmds[][2] = {{"start", "Start the bot"},
+                             {"help", "What this bot can do"},
+                             {"define", "Look up a word"},
+                             {"convert", "Convert units"},
+                             {"settings", "Your preferences"}};
+    for (auto &c : cmds) {
+        telim::chathelpers::BotCommand bc;
+        bc.command = c[0];
+        bc.description = c[1];
+        bc.botId = kMockHelperBot;
+        bc.botUsername = "telimhelperbot";
+        info.commands.push_back(bc);
+    }
+    g_bots.info[kMockHelperBot] = info;
+    g_bots.infoRequested.insert(kMockHelperBot);
+
+    std::string F = g_fixturesDir.empty() ? std::string() : g_fixturesDir + "/";
+    std::vector<telim::data::Message> mia;
+    mia.push_back(mockMsg(1, "Landing in 10, I'll send a voice note", false, mockDate(0, 9, 40), ""));
+    {
+        telim::data::Message v = mockMediaMsg(2, "voice", "messageVoiceNote",
+                                              F.empty() ? std::string() : F + "voice.wav", false,
+                                              mockDate(0, 9, 52), "", 0, 0, 14, "", "audio/ogg");
+        v.text.clear();
+        mia.push_back(v);
+    }
+    {
+        telim::data::Message r = mockMediaMsg(3, "videoNote", "messageVideoNote", "", false,
+                                              mockDate(0, 9, 55), "", 240, 240, 9, "", "video/mp4");
+        r.text.clear();
+        mia.push_back(r);
+    }
+    mia.push_back(mockMsg(4, "Safe travels!", true, mockDate(0, 9, 57), "Read"));
+    addMockChat(kMockMia, "Mia", "Chat", "online", 2, false, false, mia);
+}
 
 void seedMockBatch9() {
     telim::settingsx::seedMock(g_settingsUi.extra, g_session);
@@ -1821,6 +1909,15 @@ void applyUpdates(const std::vector<Json> &updates) {
         // notification settings (observed) and scope answers (consumed);
         // new messages / reads are kept for processNotifications().
         if (telim::settingsx::applyFrame(g_settingsUi.extra, g_session, frame))
+            continue;
+        // Batch 10: translation / transcription / sponsored answers and
+        // bot info / callback / inline answers (observed updates pass).
+        if (telim::msgx::applyFrame(g_msgx, frame)) continue;
+        if (telim::bots::applyFrame(
+                g_bots, frame,
+                (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count()))
             continue;
         if (g_notify.applyFrame(frame, (int64_t)std::time(nullptr))) continue;
         {
@@ -2895,6 +2992,15 @@ void syncDialogsFilter() {
 // findMessageInWindow refuses it and the model ignores it).
 void openExternalUrl(cui_ctx *ui, const std::string &url);  // batch 4, below
 
+// Batch 10: requests from the translation / bots modules go straight
+// to TDLib; mock mode sends nothing (the modules fill mock data).
+telim::msgx::Sender batch10Sender() {
+    return [](const telim::Json &r) -> int64_t {
+        if (g_mock) return 0;
+        return g_api.client().send(r);
+    };
+}
+
 int64_t nextMockMsgId() {
     static int64_t next = 1000;
     return ++next;
@@ -3746,6 +3852,18 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             g_translateBox.chatId = chatId;
             g_translateBox.messageId = messageId;
             g_translateBox.originalText = m->text;
+            // Batch 10: the box opens on the user's translate-to
+            // language and shares the don't-translate list.
+            {
+                std::string to = telim::msgx::targetFor(g_msgx, chatId);
+                const auto &langs = telim::api::supportedTranslateLanguages();
+                for (size_t i = 0; i < langs.size(); i++)
+                    if (langs[i] == to) {
+                        g_translateBox.toLanguage = to;
+                        g_translateBox.langIdx = (int)i;
+                    }
+                g_translateBox.skipLanguages = g_msgx.settings.doNotTranslate;
+            }
             if (g_mock) {
                 telim::boxesb::seedMockTranslate(g_translateBox, chatId,
                                                  messageId, m->text);
@@ -3769,20 +3887,19 @@ void executeKeyboardAction(cui_ctx *ui,
                            int64_t chatId, int64_t messageId) {
     if (!ka.pressed) return;
     const telim::chathelpers::InlineButton &b = ka.button;
-    if (b.type == "callback" || b.type == "callbackWithPassword") {
-        if (g_mock) {
-            cui_toast_ex(ui, "Bot buttons need a live connection", nullptr);
-            return;
-        }
-        telim::Json payload = telim::Json::makeObj();
-        payload.set("@type",
-                    telim::Json::makeStr("callbackQueryPayloadData"));
-        payload.set("data", telim::Json::makeStr(b.data));
-        g_api.bots().getCallbackQueryAnswer(chatId, messageId, payload);
+    if (b.type == "callback") {
+        // Batch 10: the answer (toast / alert / url) lands via
+        // bots::applyFrame; mock mode answers locally.
+        telim::bots::pressCallback(g_bots, chatId, messageId, b, batch10Sender(), g_mock);
+    } else if (b.type == "callbackWithPassword") {
+        cui_toast_ex(ui, "This button needs your 2-step password; not supported yet", nullptr);
     } else if (b.type == "url" || b.type == "webApp") {
+        // Batch 10: links open in the browser after a confirm (no
+        // in-app browser / web view).
         if (!b.url.empty()) {
-            cui_set_clipboard_text(ui, b.url.c_str());
-            cui_toast_ex(ui, "Link copied to clipboard", nullptr);
+            g_bots.confirm.open = true;
+            g_bots.confirm.url = b.url;
+            g_bots.confirm.webApp = b.type == "webApp";
         }
     } else if (b.type == "loginUrl") {
         // "Log in with Telegram" button (Boxes B): open the URL-auth
@@ -3829,7 +3946,23 @@ void executeKeyboardAction(cui_ctx *ui,
             cui_toast_ex(ui, "Copied", nullptr);
         }
     } else if (b.type == "switchInline") {
-        cui_toast_ex(ui, "Inline mode arrives in P2", nullptr);
+        // Batch 10: put "@bot query" into this chat's composer (the
+        // inline panel takes over from there).
+        std::string user;
+        if (const telim::data::Peer *p = g_session.peer(chatId)) user = p->username;
+        if (user.empty())
+            if (const telim::data::Chat *c = g_session.chat(chatId))
+                if (const telim::data::Message *m =
+                        telim::history::findMessageInWindow(*c, messageId))
+                    if (const telim::data::Peer *p = g_session.peer(m->senderId))
+                        user = p->username;
+        if (user.empty()) {
+            cui_toast_ex(ui, "Couldn't find the bot's username", nullptr);
+        } else {
+            std::snprintf(g_historyState.draftBuf, sizeof g_historyState.draftBuf, "@%s %s",
+                          user.c_str(), b.data.c_str());
+            g_historyState.focusComposer = true;
+        }
     } else if (b.type == "buy" || b.type == "game") {
         cui_toast_ex(ui, "Not available yet", nullptr);
     } else {
@@ -4477,6 +4610,86 @@ void runBatch7Debug(cui_ctx *ui) {
     }
 }
 
+// Batch 10 (mock): select the chat a hook is about and put it in the
+// requested state.
+void runBatch10Debug(cui_ctx *ui) {
+    if (!g_mock) return;
+    if (g_debugTranslate.empty() && g_debugTranscribe.empty() && !g_debugSponsored &&
+        g_debugBot.empty())
+        return;
+    int f = ++g_debugBatch10Frames;
+    if (f < 14) cui_request_redraw(ui);
+    int64_t target = !g_debugTranslate.empty() || g_debugSponsored ? kMockNoticias
+                     : !g_debugTranscribe.empty()                  ? kMockMia
+                     : g_debugBot == "inline"                      ? -2
+                                                                   : kMockHelperBot;
+    if (f == 2) {
+        int idx = findChatIndex(target);
+        if (idx >= 0) {
+            selectChat(idx);
+            g_selectedChatId = target;
+        }
+    }
+    if (f != 5) return;
+    const telim::data::Chat *chat = g_session.chat(target);
+    if (!chat) return;
+    auto send = batch10Sender();
+    if (g_debugTranslate == "on") {
+        telim::msgx::setChatTranslated(g_msgx, *chat, true, send, true);
+    } else if (g_debugTranslate == "message") {
+        const telim::data::Message &m = chat->messages[1];
+        executeMessageMenuAction(ui, (int)telim::menu::MenuAction::kTranslate, target, m.id);
+    }
+    if (!g_debugTranscribe.empty()) {
+        for (const telim::data::Message &m : chat->messages) {
+            if (!telim::msgx::canTranscribe(m)) continue;
+            telim::msgx::Transcript &t =
+                g_msgx.transcripts[telim::msgx::messageKey(target, m.id)];
+            t.expanded = true;
+            if (g_debugTranscribe == "pending") {
+                t.state = 2;
+                t.text = m.media.kind == "voice" ? "Hey, just landed. I'll grab" : "";
+            } else if (g_debugTranscribe == "error") {
+                t.state = m.media.kind == "voice" ? 4 : 0;
+                t.text = "Transcription needs Telegram Premium (this week's free tries are "
+                         "used up)";
+            } else {
+                t.state = 3;
+                t.text = telim::msgx::mockTranscript(m);
+            }
+        }
+    }
+    if (g_debugBot == "menu") {
+        telim::bots::pressStart(g_bots, g_session, *chat, send, true);
+        g_bots.confirm.open = true;
+        g_bots.confirm.url = g_bots.info[kMockHelperBot].menuUrl;
+        g_bots.confirm.webApp = true;
+    } else if (g_debugBot == "commands") {
+        telim::bots::pressStart(g_bots, g_session, *chat, send, true);
+        std::snprintf(g_historyState.draftBuf, sizeof g_historyState.draftBuf, "/");
+    } else if (g_debugBot == "keyboard" || g_debugBot == "alert") {
+        telim::bots::pressStart(g_bots, g_session, *chat, send, true);
+        telim::data::Message kb;
+        kb.id = 50;
+        kb.chatId = target;
+        kb.date = (int64_t)std::time(nullptr);
+        kb.text = "Choose a topic with the keyboard below.";
+        kb.status = telim::data::Message::Status::Sent;
+        kb.replyMarkupJson = telim::bots::mockReplyKeyboardJson();
+        g_session.addMessage(target, kb);
+        if (g_debugBot == "alert") {
+            telim::chathelpers::InlineButton b;
+            b.type = "callback";
+            b.text = "Show alert";
+            b.data = "YWxlcnQ=";
+            telim::bots::pressCallback(g_bots, target, 2, b, send, true);
+        }
+    } else if (g_debugBot == "inline") {
+        std::snprintf(g_historyState.draftBuf, sizeof g_historyState.draftBuf,
+                      "@telimhelperbot cats");
+    }
+}
+
 // Batch 8 (mock): open the picker on a tab / the set box once the
 // first chat with a composer is on screen.
 void runBatch8Debug(cui_ctx *ui) {
@@ -4500,6 +4713,7 @@ void drawBatch6Overlays(cui_ctx *ui) {
     telim::admin::draw(ui, g_admin, g_session, g_api, g_mock);
     runBatch7Debug(ui);
     runBatch8Debug(ui);
+    runBatch10Debug(ui);
     telim::forum::drawOverlays(ui, g_forum, g_sections, g_session, g_api, g_mock);
     telim::stickers::drawSetBox(ui, g_stickers, g_session, g_api, g_mock);
     if (!g_stickers.toast.empty()) {
@@ -5635,6 +5849,219 @@ cui_texture chatBackgroundTexture(cui_ctx *ui) {
     return tex;
 }
 
+// ---------------------------------------------------------------- batch 10
+// Translation settings live in the local settings store.
+void syncTranslateSettings() {
+    g_msgx.settings.target = g_settingsStore.get("translate_to", "en");
+    g_msgx.settings.showBar = g_settingsStore.get("translate_bar", "1") != "0";
+    g_msgx.settings.doNotTranslate =
+        telim::msgx::decodeLanguageList(g_settingsStore.get("translate_skip", ""));
+}
+
+int64_t steadyMs() {
+    return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// Before drawHistory: the translate bar, sponsored / bot data, and the
+// history hooks (extras, inline panel, menu / Start / info card).
+void batch10BeforeHistory(cui_ctx *ui, const telim::data::Chat &chat) {
+    const bool dark = telim::fluid_assets::dark_theme(ui);
+    const int64_t chatId = chat.id;
+    syncTranslateSettings();
+    auto send = batch10Sender();
+    // Translate bar.
+    if (telim::msgx::barVisible(g_msgx, chat)) {
+        telim::msgx::BarAction ba = telim::msgx::drawTranslateBar(ui, g_msgx, chat, dark);
+        if (ba.toggle)
+            telim::msgx::setChatTranslated(g_msgx, chat, !g_msgx.chats[chatId].enabled, send,
+                                           g_mock);
+        if (!ba.pickLanguage.empty())
+            telim::msgx::setChatTarget(g_msgx, chat, ba.pickLanguage, send, g_mock);
+        if (!ba.doNotTranslate.empty()) {
+            telim::msgx::addDoNotTranslate(g_msgx, ba.doNotTranslate);
+            g_settingsStore.set("translate_skip",
+                                telim::msgx::encodeLanguageList(g_msgx.settings.doNotTranslate));
+            g_settingsStore.save();
+            g_msgx.chats[chatId].enabled = false;
+            cui_toast_ex(ui, ("Won't offer to translate " +
+                              telim::msgx::languageName(ba.doNotTranslate))
+                                 .c_str(),
+                         nullptr);
+        }
+        if (ba.hide) {
+            g_msgx.chats[chatId].translatable = false;
+            g_msgx.chats[chatId].enabled = false;
+            if (!g_mock) send(telim::msgx::buildToggleChatIsTranslatable(chatId, false));
+        }
+    }
+    // New messages in a translated chat get translated too.
+    if (g_msgx.chats.count(chatId) && g_msgx.chats[chatId].enabled)
+        telim::msgx::requestVisibleTranslations(g_msgx, chat, send, g_mock);
+    // Sponsored messages (channels).
+    if (telim::msgx::wantsSponsored(g_msgx, chat)) {
+        if (g_mock) {
+            g_msgx.sponsored[chatId].requested = true;
+            if (chatId == kMockNoticias) telim::msgx::seedMockSponsored(g_msgx, chatId);
+        } else {
+            telim::msgx::requestSponsored(g_msgx, chat, send);
+        }
+    }
+    // Bots.
+    telim::bots::ensureInfo(g_bots, chat, send);
+    const telim::bots::BotInfo *info =
+        telim::bots::infoFor(g_bots, telim::bots::botUserIdOf(chat));
+    g_historyState.botCommands = info ? info->commands
+                                      : std::vector<telim::chathelpers::BotCommand>{};
+    g_historyState.keyboardsEnabled = g_mock && telim::bots::isBotChat(chat);
+    g_historyState.messageExtras = [chatId](const telim::data::Message &m) {
+        return telim::msgx::extrasFor(g_msgx, chatId, m);
+    };
+    g_historyState.listOverride = [chatId](cui_ctx *pui) {
+        const telim::data::Chat *c = g_session.chat(chatId);
+        return c && telim::bots::drawInfoCard(pui, g_bots, *c,
+                                              telim::fluid_assets::dark_theme(pui));
+    };
+    g_historyState.composerOverride = [chatId](cui_ctx *pui) {
+        const telim::data::Chat *c = g_session.chat(chatId);
+        if (!c || !telim::bots::showStartButton(g_bots, *c)) return false;
+        if (telim::bots::drawStartBar(pui, telim::fluid_assets::dark_theme(pui), false))
+            telim::bots::pressStart(g_bots, g_session, *c, batch10Sender(), g_mock);
+        return true;
+    };
+    g_historyState.composerLeading = [chatId](cui_ctx *pui) {
+        const telim::data::Chat *c = g_session.chat(chatId);
+        if (!c) return;
+        const telim::bots::BotInfo *bi =
+            telim::bots::infoFor(g_bots, telim::bots::botUserIdOf(*c));
+        if (!bi) return;
+        int r = telim::bots::drawMenuButton(pui, *bi, telim::fluid_assets::dark_theme(pui));
+        if (r == 1) {
+            std::snprintf(g_historyState.draftBuf, sizeof g_historyState.draftBuf, "/");
+            g_historyState.focusComposer = true;
+        } else if (r == 2) {
+            g_bots.confirm.open = true;
+            g_bots.confirm.url = bi->menuUrl;
+            g_bots.confirm.webApp = true;
+        }
+    };
+    g_historyState.aboveComposer = [chatId](cui_ctx *pui) {
+        const bool dk = telim::fluid_assets::dark_theme(pui);
+        // Sponsored message after the newest post (channels).
+        telim::msgx::SponsoredAction sa = telim::msgx::drawSponsoredCard(pui, g_msgx, chatId, dk);
+        if (sa.messageId != 0)
+            telim::msgx::markSponsoredViewed(g_msgx, chatId, batch10Sender(), g_mock);
+        if (sa.click) {
+            if (!g_mock)
+                g_api.client().send(
+                    telim::msgx::buildClickChatSponsoredMessage(chatId, sa.messageId, false));
+            if (!sa.url.empty()) {
+                g_bots.confirm.open = true;
+                g_bots.confirm.url = sa.url;
+                g_bots.confirm.webApp = false;
+            }
+        }
+        if (sa.hide) {
+            g_msgx.sponsored[chatId].hidden = true;
+            cui_toast_ex(pui, "Ad hidden for this session", nullptr);
+        }
+        if (sa.about) {
+            if (const telim::msgx::SponsoredMessage *m = telim::msgx::sponsoredFor(g_msgx, chatId)) {
+                g_bots.alert.open = true;
+                g_bots.alert.text = "Advertiser: " +
+                                    (m->sponsorInfo.empty() ? m->title : m->sponsorInfo) +
+                                    (m->additionalInfo.empty() ? "" : "\n\n" + m->additionalInfo);
+            }
+        }
+        if (sa.report) {
+            g_msgx.report = telim::msgx::SponsoredReport{};
+            g_msgx.report.open = true;
+            g_msgx.report.chatId = chatId;
+            g_msgx.report.messageId = sa.messageId;
+            if (g_mock) {
+                g_msgx.report.title = "Report ad";
+                g_msgx.report.options = {{"bXk=", "I don't like it"},
+                                         {"bWlz", "Misleading"},
+                                         {"aWxs", "Illegal content"}};
+            } else {
+                g_msgx.report.loading = true;
+                g_msgx.reportExtra = g_api.client().send(
+                    telim::msgx::buildReportChatSponsoredMessage(chatId, sa.messageId, ""));
+            }
+        }
+        // Inline bot results for "@bot query".
+        telim::bots::InlinePick ip = telim::bots::drawInlinePanel(pui, g_bots, dk);
+        if (ip.close) g_bots.inl.dismissedFor = g_historyState.draftBuf;
+        if (ip.loadMore) telim::bots::requestNextPage(g_bots, chatId, batch10Sender(), g_mock);
+        if (ip.switchPm) cui_toast_ex(pui, "Open the bot's chat and press Start", nullptr);
+        if (ip.chosen) {
+            if (!g_mock) {
+                g_api.client().send(telim::inline_bots::buildSendInlineQueryResultMessage(
+                    chatId, ip.queryId, ip.resultId, false));
+            } else {
+                telim::data::Message m;
+                m.id = nextMockMsgId();
+                m.text = ip.title;
+                m.mine = true;
+                m.date = (int64_t)std::time(nullptr);
+                m.status = telim::data::Message::Status::Sent;
+                g_session.addMessage(chatId, m);
+            }
+            telim::history::clearDraftForChat(g_session, chatId, g_historyState);
+            g_bots.inl.open = false;
+        }
+    };
+    // Drive the inline panel from the draft.
+    telim::bots::pumpInline(g_bots, g_historyState.draftBuf, chatId, send, steadyMs(), g_mock);
+    if (g_bots.inl.open && g_bots.inl.q.loading) cui_request_redraw(ui);
+}
+
+void batch10AfterHistory(cui_ctx *ui, const telim::data::Chat &chat,
+                         const telim::history::HistoryAction &action) {
+    auto send = batch10Sender();
+    auto findMsg = [&](int64_t id) -> const telim::data::Message * {
+        if (const telim::data::Chat *c = g_session.chat(chat.id))
+            return telim::history::findMessageInWindow(*c, id);
+        return nullptr;
+    };
+    if (action.transcribeMessageId != 0)
+        if (const telim::data::Message *m = findMsg(action.transcribeMessageId))
+            telim::msgx::requestTranscription(g_msgx, chat.id, *m, send, g_mock);
+    if (action.transcriptToggleMessageId != 0)
+        telim::msgx::toggleTranscript(g_msgx, chat.id, action.transcriptToggleMessageId);
+    std::string url = telim::bots::drawUrlConfirm(ui, g_bots);
+    if (!url.empty()) openExternalUrl(ui, url);
+    telim::bots::drawAlert(ui, g_bots);
+    std::string opt = telim::msgx::drawSponsoredReport(ui, g_msgx);
+    if (!opt.empty()) {
+        if (g_mock) {
+            g_msgx.report.result = "Thanks — the ad was reported and is hidden.";
+            g_msgx.sponsored[g_msgx.report.chatId].hidden = true;
+        } else {
+            g_msgx.report.loading = true;
+            g_msgx.reportExtra = g_api.client().send(telim::msgx::buildReportChatSponsoredMessage(
+                g_msgx.report.chatId, g_msgx.report.messageId, opt));
+        }
+    }
+    if (!g_bots.toast.empty()) {
+        cui_toast_ex(ui, g_bots.toast.c_str(), nullptr);
+        g_bots.toast.clear();
+    }
+    if (!g_msgx.toast.empty()) {
+        cui_toast_ex(ui, g_msgx.toast.c_str(), nullptr);
+        g_msgx.toast.clear();
+    }
+    if (g_bots.openChatRequest != 0) {
+        int idx = findChatIndex(g_bots.openChatRequest);
+        if (idx >= 0) {
+            selectChat(idx);
+            g_selectedChatId = g_bots.openChatRequest;
+            g_bots.openChatRequest = 0;
+        }
+    }
+}
+
 void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     const fluid::FluidPalette &pal = fluid::fluid_palette(g_fluid.dark);
     // Wallpaper (Fluid pack v2): the chat column sits in a STACK whose
@@ -6031,8 +6458,10 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     }
     if (g_mock) applyComposerDebug(ui, chat);
     pumpVoiceRecorder(ui);
+    batch10BeforeHistory(ui, chat);
     telim::history::HistoryAction action = telim::history::drawHistory(
         ui, g_session, chat.id, g_historyState, g_api);
+    batch10AfterHistory(ui, chat, action);
     executeHistoryCoreActions(ui, chat.id, action);
     executeComposerActions(ui, chat, action);
     // Batch 8: picker choices. Emoji go into the draft; stickers / GIFs
@@ -7437,6 +7866,18 @@ void loadItalicFont(cui_ctx *ui) {
 // Batch 4: open a link entity (scheme already checked by
 // richtext::isOpenableUrl) with the desktop opener; no shell involved.
 void openExternalUrl(cui_ctx *ui, const std::string &url) {
+    // Batch 10: t.me/<bot>?start=<p> and tg://resolve?domain=..&start=..
+    // open the bot chat with a Start button that sends the parameter.
+    {
+        telim::bots::StartLink sl = telim::bots::parseStartLink(url);
+        if (sl.valid && sl.isStart &&
+            telim::bots::openStartLink(g_bots, sl, g_session, batch10Sender()))
+            return;
+        if (sl.valid && sl.isStart && g_mock) {
+            cui_toast_ex(ui, "Bot links need a live connection", nullptr);
+            return;
+        }
+    }
     if (!telim::richtext::isOpenableUrl(url)) return;
     const char *argv[] = {"xdg-open", url.c_str(), nullptr};
     pid_t pid = 0;
@@ -8106,6 +8547,13 @@ int main(int argc, char **argv) {
     if (const char *v = std::getenv("TELIM_DEBUG_ADMIN")) g_debugAdmin = v;
     if (const char *v = std::getenv("TELIM_DEBUG_FORUM")) g_debugForum = v;
     if (const char *v = std::getenv("TELIM_DEBUG_PICKER")) g_debugPicker = v;
+    // Batch 10 dev hooks (mock): TELIM_DEBUG_TRANSLATE=bar|on|message,
+    // TELIM_DEBUG_TRANSCRIBE=pending|done|error, TELIM_DEBUG_SPONSORED=1,
+    // TELIM_DEBUG_BOT=start|menu|commands|keyboard|inline|alert.
+    if (const char *v = std::getenv("TELIM_DEBUG_TRANSLATE")) g_debugTranslate = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_TRANSCRIBE")) g_debugTranscribe = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_SPONSORED")) g_debugSponsored = std::string(v) == "1";
+    if (const char *v = std::getenv("TELIM_DEBUG_BOT")) g_debugBot = v;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;

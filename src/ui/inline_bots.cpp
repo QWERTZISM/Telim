@@ -143,8 +143,11 @@ InlineResult parseInlineResult(const Json &j) {
 
     switch (r.kind) {
         case ResultKind::Article: {
-            // inlineQueryResultArticle requires url + title.
-            if (r.url.empty() || r.title.empty()) return r;
+            // inlineQueryResultArticle: the title is required; the url
+            // is optional ("URL of the result, if it exists",
+            // td_api.tl inlineQueryResultArticle) — batch 10 fix: most
+            // articles have none and were being dropped.
+            if (r.title.empty()) return r;
             r.valid = true;
             break;
         }

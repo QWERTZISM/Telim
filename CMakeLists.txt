@@ -120,6 +120,13 @@ target_sources(telim PRIVATE
                src/ui/settings_extra.cpp
                src/ui/settings_extra_view.cpp)
 
+# Batch 10: chat translation, voice / round-video transcription,
+# sponsored messages and bots (start, info card, menu button, callback
+# answers, inline mode).
+target_sources(telim PRIVATE
+               src/ui/msg_extras.cpp
+               src/ui/bots.cpp)
+
 # Wallet BOC builder (Worker A): cell hashing uses OpenSSL EVP SHA-256.
 find_package(OpenSSL REQUIRED)
 target_link_libraries(telim PRIVATE OpenSSL::Crypto)
@@ -842,6 +849,27 @@ if(BUILD_TESTING)
         target_link_libraries(test_notify_settings PRIVATE Td::TdJson)
     endif()
     add_test(NAME notify_settings COMMAND test_notify_settings)
+
+    # Batch 10: translation (language guess, bar rules, requests,
+    # answers, mock), transcription (speech results, updates, errors,
+    # trial), sponsored messages, bots (start links, info, start,
+    # callback answers, inline paging) and the history hooks.
+    add_executable(test_translate_bots tests/test_translate_bots.cpp
+                   src/ui/msg_extras.cpp src/ui/bots.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_translate_bots PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_translate_bots PRIVATE -Wall -Wextra)
+    target_link_libraries(test_translate_bots PRIVATE cui::cui ${FFMPEG_LIBRARIES} ZLIB::ZLIB)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_translate_bots PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME translate_bots COMMAND test_translate_bots)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp
