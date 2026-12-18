@@ -500,6 +500,17 @@ void applyFullInfo(ChatSettings &s, const Json &fi) {
     s.loaded = true;
 }
 
+Json forumRequest(int64_t supergroupId, bool isForum) {
+    // Batch 7: the topics switch in Edit group. The classic topic list
+    // (no tabs, no sidebar), as forum::toggleForumRequest.
+    Json r = obj("toggleSupergroupIsForum");
+    r.set("supergroup_id", Json::makeInt(supergroupId));
+    r.set("is_forum", Json::makeBool(isForum));
+    r.set("has_forum_tabs", Json::makeBool(false));
+    r.set("has_forum_sidebar", Json::makeBool(false));
+    return r;
+}
+
 std::vector<Json> diffRequests(const ChatSettings &a, const ChatSettings &b) {
     std::vector<Json> out;
     const int64_t id = b.chatId;
@@ -534,6 +545,8 @@ std::vector<Json> diffRequests(const ChatSettings &a, const ChatSettings &b) {
         out.push_back(protectedContentRequest(id, b.protectedContent));
     if (!basic && !isChannel(b) && a.allHistoryAvailable != b.allHistoryAvailable)
         out.push_back(allHistoryRequest(b.supergroupId, b.allHistoryAvailable));
+    if (!basic && !isChannel(b) && a.forum != b.forum)
+        out.push_back(forumRequest(b.supergroupId, b.forum));
     return out;
 }
 

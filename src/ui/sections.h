@@ -67,6 +67,7 @@ Json savedTopicHistoryRequest(int64_t savedTopicId, int64_t fromMessageId, int l
 Json searchSavedRequest(int64_t savedTopicId, const Json &tag, const std::string &query,
                         int64_t fromMessageId, int limit);
 // The page request the open thread needs next (any mode).
+struct Thread;
 Json threadPageRequest(const Thread &t, int64_t fromMessageId, int limit);
 
 // --------------------------------------------------------- scheduled

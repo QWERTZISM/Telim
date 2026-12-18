@@ -980,8 +980,12 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
         cb.align = CUI_ALIGN_CENTER;
         cb.bg = CUI_COLOR_SURFACE;
         cui_column_begin(ui, &cb);
-        text(ui, "The topic is closed. Only admins can send messages.", 13,
-             CUI_COLOR_TEXT_SECONDARY);
+        cui_text_opts co{};
+        co.size = 13;
+        co.color = CUI_COLOR_TEXT_SECONDARY;
+        co.align = CUI_TEXT_CENTER;
+        co.width = CUI_FILL;
+        cui_text_ex(ui, "The topic is closed. Only admins can send messages.", &co);
         cui_box_end(ui);
         return res;
     }

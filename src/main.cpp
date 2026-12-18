@@ -103,6 +103,7 @@
 #include "ui/polls.h"
 #include "ui/sections.h"
 #include "ui/admin_view.h"
+#include "ui/forum_view.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
@@ -283,6 +284,8 @@ telim::data::Message mockMediaMsg(int64_t id, const char *kind,
 // exercised offline. The other mock chats hold their whole (short)
 // history in the window (historyAtStart), so they never page.
 constexpr int64_t kMockWeekendClub = -12;
+// Batch 7: the mock forum supergroup (topics; the viewer owns it).
+constexpr int64_t kMockTrailClub = -13;
 std::string g_debugHistoryCore;  // TELIM_DEBUG_HISTORY_CORE (mock)
 int g_debugHistoryFrames = 0;
 constexpr int64_t kMockPinnedId = 40;  // old message, not in the window
@@ -687,6 +690,36 @@ void seedMockBatch4() {
 // Batch 5 mock data: comments on Telegram News posts and the Weekend
 // Club scheduled messages (polls / checklist / thread are in
 // seedMockHistoryCore). Mock mode only.
+// Batch 7 mock data: "Trail Club", a forum supergroup the viewer owns
+// (its topics come from forum::mockTopics), added after every other mock
+// chat so the earlier TELIM_DEBUG_CHAT indexes still select the same
+// chats. Saved Messages sub-chats are built by forum::mockSaved.
+void seedMockBatch7() {
+    addMockChat(kMockTrailClub, "Trail Club", "Group", "214 members, 18 online", 20, false,
+                false,
+                {mockMsg(1, "Ridge path is muddy after the rain", false,
+                         mockDate(0, 7, 40), "")});
+    if (telim::data::Chat *c = g_session.chat(kMockTrailClub)) {
+        c->isForum = true;
+        c->memberStatus = 3;
+        c->supergroupId = 913;
+        c->canCreateTopics = true;
+    }
+    auto member = [](int64_t id, const char *name, const char *status) {
+        telim::data::Member m;
+        m.userId = id;
+        m.name = name;
+        m.status = status;
+        return m;
+    };
+    g_session.setMembers(kMockTrailClub,
+                         {member(100, "You", "online"), member(101, "Alex Morgan", "online"),
+                          member(102, "Maya Patel", "online"),
+                          member(103, "Emma Wilson", "last seen 8 min ago"),
+                          member(104, "Oliver James", "online")},
+                         214);
+}
+
 void seedMockBatch5() {
     if (telim::data::Chat *news = g_session.chat(-4)) {
         for (telim::data::Message &m : news->messages) {
@@ -1311,6 +1344,7 @@ void seedMockData() {
     seedMockHistoryCore();
     seedMockBatch4();
     seedMockBatch5();
+    seedMockBatch7();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -1400,6 +1434,11 @@ telim::sections::State g_sections;
 telim::admin::View g_admin;
 std::string g_debugAdmin;
 int g_debugAdminFrames = 0;
+// Batch 7: forum topics + Saved Messages topics. TELIM_DEBUG_FORUM
+// opens a state (mock).
+telim::forum::View g_forum;
+std::string g_debugForum;
+int g_debugForumFrames = 0;
 int64_t g_stopPollChatId = 0, g_stopPollId = 0;
 std::string g_debugPolls;      // TELIM_DEBUG_POLLS
 std::string g_debugScheduled;  // TELIM_DEBUG_SCHEDULED
@@ -1799,6 +1838,9 @@ void applyUpdates(const std::vector<Json> &updates) {
         // Batch 6: admin sheet / create / join responses (consumed);
         // pending join requests (observed).
         if (telim::admin::applyFrame(g_admin, g_session, frame)) continue;
+        // Batch 7: topic lists / Saved Messages topics (answers consumed,
+        // topic updates observed).
+        if (telim::forum::applyFrame(g_forum, g_session, frame)) continue;
         if (telim::history::applyPinnedListResponse(g_historyState, frame)) continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -4219,6 +4261,70 @@ void runBatch6Debug(cui_ctx *ui) {
     }
 }
 
+// ---- batch 7: forum topics + Saved Messages topics --------------------
+// TELIM_DEBUG_FORUM=list|topic|closed|create|edit|menu|delete|general|
+// saved|saved-topic|saved-menu|tag|tag-edit|toggle|messages (mock only).
+void runBatch7Debug(cui_ctx *ui) {
+    if (!g_mock || g_debugForum.empty()) return;
+    int f = ++g_debugForumFrames;
+    if (f < 10) cui_request_redraw(ui);
+    namespace fo = telim::forum;
+    const std::string &d = g_debugForum;
+    const bool saved = d.rfind("saved", 0) == 0 || d.rfind("tag", 0) == 0 || d == "messages";
+    const bool toggle = d == "toggle";
+    const int64_t target = saved ? -1 : (toggle ? kMockWeekendClub : kMockTrailClub);
+    if (f == 2) {
+        int idx = findChatIndex(target);
+        if (idx >= 0) selectChat(idx);
+    }
+    if (f != 5) return;
+    const telim::data::Chat *chat = g_session.chat(target);
+    if (!chat) return;
+    if (toggle) {
+        telim::admin::openManage(g_admin, *chat, g_session, g_api, true);
+        g_admin.edit.forum = true;
+        return;
+    }
+    if (saved) {
+        fo::ensureSaved(g_forum, *chat, g_session, g_api, true);
+        if (d == "saved-topic") fo::openSaved(g_sections, g_forum, *chat, 103, -1, g_session, g_api, true);
+        else if (d == "tag") fo::openSaved(g_sections, g_forum, *chat, 0, 2, g_session, g_api, true);
+        else if (d == "tag-edit") {
+            g_forum.tagEditOpen = true;
+            g_forum.tagEditIndex = 1;
+            std::snprintf(g_forum.tagBuf, sizeof g_forum.tagBuf, "Favourites");
+        } else if (d == "saved-menu") {
+            g_forum.savedMenu = 103;
+            g_forum.savedMenuPending = true;
+        } else if (d == "messages") {
+            g_forum.viewAsMessages = true;
+        }
+        return;
+    }
+    fo::ensureTopics(g_forum, *chat, g_session, g_api, true);
+    if (d == "topic") fo::openTopic(g_sections, g_forum, *chat, 12, g_session, g_api, true);
+    else if (d == "general") fo::openTopic(g_sections, g_forum, *chat, 1, g_session, g_api, true);
+    else if (d == "closed") {
+        // A member's view of a closed topic (no Manage topics right).
+        if (telim::data::Chat *c = g_session.chat(target)) c->memberStatus = 1;
+        fo::openTopic(g_sections, g_forum, *g_session.chat(target), 14, g_session, g_api, true);
+    } else if (d == "create") {
+        fo::openCreateBox(g_forum, target);
+        std::snprintf(g_forum.boxName, sizeof g_forum.boxName, "Winter gear");
+        g_forum.boxColor = 2;
+    } else if (d == "edit") {
+        fo::openEditBox(g_forum, target, 17);
+    } else if (d == "menu") {
+        g_forum.menuChat = target;
+        g_forum.menuTopic = 12;
+        g_forum.menuPending = true;
+    } else if (d == "delete") {
+        g_forum.confirmOpen = true;
+        g_forum.confirmChat = target;
+        g_forum.confirmTopic = 19;
+    }
+}
+
 void drawBatch6Overlays(cui_ctx *ui) {
     static bool seeded = false;
     if (g_mock && !seeded) {
@@ -4227,6 +4333,12 @@ void drawBatch6Overlays(cui_ctx *ui) {
     }
     runBatch6Debug(ui);
     telim::admin::draw(ui, g_admin, g_session, g_api, g_mock);
+    runBatch7Debug(ui);
+    telim::forum::drawOverlays(ui, g_forum, g_sections, g_session, g_api, g_mock);
+    if (!g_forum.toast.empty()) {
+        cui_toast_ex(ui, g_forum.toast.c_str(), nullptr);
+        g_forum.toast.clear();
+    }
     if (!g_admin.toast.empty()) {
         cui_toast_ex(ui, g_admin.toast.c_str(), nullptr);
         g_admin.toast.clear();
@@ -5378,6 +5490,7 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     if (g_sections.thread.open && g_sections.thread.sourceChatId != chat.id)
         telim::sections::closeThread(g_sections);
     if (g_sections.thread.open) {
+        telim::forum::syncThread(g_forum, g_sections);
         telim::sections::Result tr = telim::sections::drawThread(
             ui, g_sections, g_session, g_api, g_mock, g_fluid.dark);
         int64_t tchat = g_sections.thread.chatId != 0 ? g_sections.thread.chatId : chat.id;
@@ -5406,6 +5519,30 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         if (ta.openMediaMessageId != 0 || ta.downloadMediaMessageId != 0)
             cui_toast_ex(ui, "Open the post in the chat to view its media", nullptr);
         if (!ta.openUrl.empty()) openExternalUrl(ui, ta.openUrl);
+        cui_box_end(ui);  // col
+        cui_box_end(ui);  // stack
+        return;
+    }
+
+    // Batch 7: a forum shows its topic list, Saved Messages its
+    // sub-chats (unless View as messages); a row opens the thread view.
+    g_forum.singlePane = shell.singlePane;
+    if (telim::forum::showsTopics(chat) ||
+        telim::forum::showsSavedTopics(g_forum, chat, g_session)) {
+        const bool topics = telim::forum::showsTopics(chat);
+        telim::forum::Action fa =
+            topics ? telim::forum::drawTopics(ui, g_forum, chat, g_session, g_api, g_mock,
+                                              g_fluid.dark, telim::admin::canManage(chat))
+                   : telim::forum::drawSaved(ui, g_forum, chat, g_session, g_api, g_mock,
+                                             g_fluid.dark);
+        if (fa.back) g_fluid.singleShowChat = false;
+        if (fa.manage) telim::admin::openManage(g_admin, chat, g_session, g_api, g_mock);
+        if (fa.openTopic != 0)
+            telim::forum::openTopic(g_sections, g_forum, chat, fa.openTopic, g_session, g_api,
+                                    g_mock);
+        if (fa.openSaved != 0 || fa.openTag >= 0)
+            telim::forum::openSaved(g_sections, g_forum, chat, fa.openSaved, fa.openTag,
+                                    g_session, g_api, g_mock);
         cui_box_end(ui);  // col
         cui_box_end(ui);  // stack
         return;
@@ -5442,6 +5579,11 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
          CUI_FILL);
     cui_box_end(ui);
     cui_button_opts bo{};
+    // Batch 7: Saved Messages viewed as messages: back to the sub-chats.
+    if (telim::forum::isSavedChat(chat, g_session) && g_forum.viewAsMessages) {
+        bo.tooltip = "View as chats";
+        if (cui_icon_button_ex(ui, CUI_ICON_FOLDER, &bo)) g_forum.viewAsMessages = false;
+    }
     // Batch 5: scheduled messages entry, shown only when the chat has
     // scheduled messages (chat.has_scheduled_messages / the loaded list).
     if (chat.hasScheduledMessages || !g_session.scheduledMessages(chat.id).empty()) {
@@ -7597,6 +7739,7 @@ int main(int argc, char **argv) {
         g_debugPinned = v;
     if (const char *v = std::getenv("TELIM_DEBUG_THREAD")) g_debugThread = v;
     if (const char *v = std::getenv("TELIM_DEBUG_ADMIN")) g_debugAdmin = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_FORUM")) g_debugForum = v;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;
