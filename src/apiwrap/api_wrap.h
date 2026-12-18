@@ -449,6 +449,11 @@ public:
     int64_t sendSticker(int64_t chatId, int32_t fileId,
                         const std::string &emoji);
     int64_t sendAnimation(int64_t chatId, int32_t fileId);
+    // Batch 8: send a request built elsewhere (sendMessage with a
+    // sticker / animation, or sendInlineQueryResultMessage) with a
+    // local echo row `echoText`. Its options get this send's sending_id
+    // (keeping update_order_of_installed_sticker_sets when it is set).
+    int64_t sendPrepared(int64_t chatId, Json request, const std::string &echoText);
     // NAME TRAP: tdesktop's messages_SetTyping is TDLib sendChatAction.
     int64_t sendChatAction(int64_t chatId, const std::string &actionType,
                            int32_t progress = 0);

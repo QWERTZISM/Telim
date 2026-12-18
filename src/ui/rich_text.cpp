@@ -24,7 +24,17 @@ uint32_t styleForType(const std::string &type) {
         type == "textEntityTypeBotCommand" ||
         type == "textEntityTypePhoneNumber")
         return kEntity;
+    if (type == "textEntityTypeCustomEmoji") return kCustomEmoji;
     return kPlain;
+}
+
+int64_t customEmojiIdOf(const std::string &url) {
+    if (url.rfind("ce:", 0) != 0) return 0;
+    try {
+        return std::stoll(url.substr(3));
+    } catch (...) {
+        return 0;
+    }
 }
 
 std::vector<data::TextEntity> entitiesFromFormattedText(const Json &ft) {
@@ -85,6 +95,9 @@ std::vector<Span> buildSpans(const std::string &text,
                     url = "https://" + url;
             }
             urls.push_back(url);
+            ui = (int)urls.size() - 1;
+        } else if (st == kCustomEmoji) {
+            urls.push_back("ce:" + std::to_string(e.customEmojiId));
             ui = (int)urls.size() - 1;
         }
         for (size_t i = a; i < b; i++) {

@@ -104,6 +104,7 @@
 #include "ui/sections.h"
 #include "ui/admin_view.h"
 #include "ui/forum_view.h"
+#include "ui/stickers_view.h"
 #include "ui/tgw.h"
 #include "ui/tray.h"
 #include "ui/wallet.h"
@@ -898,6 +899,38 @@ void seedMockData() {
         set.set("stickers", stickers);
         set.set("emojis", telim::Json::makeArr());
         g_session.setStickerSet(set);
+    }
+    // Batch 8 mock: an animated sticker and a custom emoji in Alice's
+    // chat (both drawn from the offline TGS animation in stickers.cpp).
+    if (g_session.chat(-2)) {
+        telim::data::Message ce;
+        ce.id = 8;
+        ce.chatId = -2;
+        ce.text = "Party time \xF0\x9F\x8E\x89 see you there";
+        ce.mine = false;
+        ce.date = mockDate(0, 10, 46);
+        telim::data::TextEntity e;
+        e.offset = 11;
+        e.length = 2;
+        e.type = "textEntityTypeCustomEmoji";
+        e.customEmojiId = telim::stickers::kMockCustomEmojiId;
+        ce.entities.push_back(e);
+        g_session.addMessage(-2, ce);
+        telim::data::Message sm;
+        sm.id = 9;
+        sm.chatId = -2;
+        sm.mine = true;
+        sm.date = mockDate(0, 10, 47);
+        sm.status = telim::data::Message::Status::Read;
+        sm.media.kind = "sticker";
+        sm.media.fileId = 900203;
+        sm.media.width = 512;
+        sm.media.height = 512;
+        sm.media.stickerEmoji = "\xE2\xAD\x90";
+        sm.media.isAnimatedSticker = true;
+        g_session.addMessage(-2, sm);
+    }
+    {
         // Mock saved GIFs (getSavedAnimations shape).
         telim::Json anims = telim::Json::makeObj();
         anims.set("@type", telim::Json::makeStr("animations"));
@@ -1437,6 +1470,12 @@ int g_debugAdminFrames = 0;
 // Batch 7: forum topics + Saved Messages topics. TELIM_DEBUG_FORUM
 // opens a state (mock).
 telim::forum::View g_forum;
+// Batch 8: the stickers / emoji / GIF popover, the set box, the custom
+// emoji cache. TELIM_DEBUG_PICKER=emoji|stickers|gifs|set|search opens it
+// in mock mode.
+telim::stickers::View g_stickers;
+std::string g_debugPicker;
+int g_debugPickerFrames = 0;
 std::string g_debugForum;
 int g_debugForumFrames = 0;
 int64_t g_stopPollChatId = 0, g_stopPollId = 0;
@@ -1841,6 +1880,9 @@ void applyUpdates(const std::vector<Json> &updates) {
         // Batch 7: topic lists / Saved Messages topics (answers consumed,
         // topic updates observed).
         if (telim::forum::applyFrame(g_forum, g_session, frame)) continue;
+        // Batch 8: sticker / GIF / emoji answers (consumed), sticker and
+        // file updates (observed).
+        if (telim::stickers::applyFrame(g_stickers, frame)) continue;
         if (telim::history::applyPinnedListResponse(g_historyState, frame)) continue;
         // GIF search-bot resolution: the searchPublicChat response for
         // the animation bot username carries the bot's chat id.
@@ -1940,6 +1982,22 @@ cui_texture thumbnailTexture(cui_ctx *ui, const std::string &path) {
 // History thumbnail callback: the message's thumbnail file first,
 // the main file when there is none.
 cui_texture historyThumbnail(cui_ctx *ui, const telim::data::Message &m) {
+    // Batch 8: stickers draw through the sticker cache (WEBP still, TGS
+    // via rlottie, WEBM via FFmpeg; animated ones play).
+    if (m.media.kind == "sticker" && m.media.fileId != 0) {
+        telim::stickers::Sticker st;
+        const telim::stickers::Sticker *known =
+            telim::stickers::byFile(g_stickers.store, m.media.fileId);
+        if (known) st = *known;
+        st.fileId = m.media.fileId;
+        st.emoji = m.media.stickerEmoji;
+        if (m.media.isLocal) st.localPath = m.media.localPath;
+        if (m.media.isAnimatedSticker) st.format = telim::stickers::Format::Tgs;
+        else if (m.media.isVideoSticker) st.format = telim::stickers::Format::Webm;
+        else if (!known) st.format = telim::stickers::Format::Webp;
+        cui_texture t = telim::stickers::stickerTexture(ui, g_stickers, st, 192, g_mock, true);
+        if (t || g_mock) return t;
+    }
     std::string path;
     if (!m.media.thumbLocalPath.empty()) path = m.media.thumbLocalPath;
     else if (m.media.isLocal) path = m.media.localPath;
@@ -4325,6 +4383,19 @@ void runBatch7Debug(cui_ctx *ui) {
     }
 }
 
+// Batch 8 (mock): open the picker on a tab / the set box once the
+// first chat with a composer is on screen.
+void runBatch8Debug(cui_ctx *ui) {
+    if (!g_mock || g_debugPicker.empty()) return;
+    int f = ++g_debugPickerFrames;
+    if (f < 12) cui_request_redraw(ui);
+    if (f == 2) {
+        int idx = findChatIndex(-2);  // Alice: a chat with a composer
+        if (idx >= 0) selectChat(idx);
+    }
+    if (f == 5) telim::stickers::applyDebug(g_stickers, g_debugPicker, g_api);
+}
+
 void drawBatch6Overlays(cui_ctx *ui) {
     static bool seeded = false;
     if (g_mock && !seeded) {
@@ -4334,7 +4405,13 @@ void drawBatch6Overlays(cui_ctx *ui) {
     runBatch6Debug(ui);
     telim::admin::draw(ui, g_admin, g_session, g_api, g_mock);
     runBatch7Debug(ui);
+    runBatch8Debug(ui);
     telim::forum::drawOverlays(ui, g_forum, g_sections, g_session, g_api, g_mock);
+    telim::stickers::drawSetBox(ui, g_stickers, g_session, g_api, g_mock);
+    if (!g_stickers.toast.empty()) {
+        cui_toast_ex(ui, g_stickers.toast.c_str(), nullptr);
+        g_stickers.toast.clear();
+    }
     if (!g_forum.toast.empty()) {
         cui_toast_ex(ui, g_forum.toast.c_str(), nullptr);
         g_forum.toast.clear();
@@ -5783,6 +5860,28 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     g_historyState.connected =
         !g_mock && g_td.authState() == AuthState::Ready;
     g_historyState.gifTab = &g_gifTab;
+    // Batch 8: the picker popover anchors to the composer's emoji button.
+    if (!g_historyState.pickerPopover)
+        g_historyState.pickerPopover = [](cui_ctx *pui, bool toggled) {
+            if (g_historyState.pickerOpen) {  // older triggers open the popover
+                g_historyState.pickerOpen = false;
+                g_stickers.openRequest = true;
+                using PT = telim::chathelpers::PickerTab;
+                PT t = g_historyState.picker.tab;
+                g_stickers.tab = t == PT::Gifs ? telim::stickers::Tab::Gifs
+                                 : t == PT::Emoji ? telim::stickers::Tab::Emoji
+                                                  : telim::stickers::Tab::Stickers;
+            }
+            telim::stickers::drawPopover(pui, g_stickers, g_session, g_api, g_selectedChatId,
+                                         g_mock, toggled);
+            g_historyState.pickerPopoverOpen = g_stickers.open;
+        };
+    telim::stickers::beginFrame(g_stickers);
+    if (g_mock) telim::stickers::ensureLoaded(g_stickers, g_session, g_api, true);
+    if (!g_historyState.customEmojiTexture)
+        g_historyState.customEmojiTexture = [](cui_ctx *cui, int64_t id) {
+            return telim::stickers::customEmojiTexture(cui, g_stickers, g_api, id, g_mock);
+        };
     // TELIM_DEBUG_HISTORY_CORE: drive the view a few frames in, once
     // the list has a size.
     // CUI only redraws on input, so the driver asks for its own frames.
@@ -5814,6 +5913,37 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         ui, g_session, chat.id, g_historyState, g_api);
     executeHistoryCoreActions(ui, chat.id, action);
     executeComposerActions(ui, chat, action);
+    // Batch 8: picker choices. Emoji go into the draft; stickers / GIFs
+    // are sent (with the reply, if any).
+    {
+        bool sent = false;
+        for (const telim::stickers::Choice &c : g_stickers.choices) {
+            if (c.kind == telim::stickers::Choice::Kind::Emoji) {
+                size_t len = std::strlen(g_historyState.draftBuf);
+                if (len + c.emoji.size() < sizeof g_historyState.draftBuf) {
+                    std::strcat(g_historyState.draftBuf, c.emoji.c_str());
+                    if (g_historyState.editingMessageId == 0)
+                        telim::history::saveDraftFromState(g_session, chat.id, g_historyState);
+                }
+            } else {
+                sent = true;
+            }
+        }
+        telim::stickers::sendChoices(ui, g_stickers, g_session, g_api, chat.id,
+                                     g_historyState.replyToId, g_mock);
+        if (sent) g_historyState.replyToId = 0;
+        // Custom emoji in the visible chat: batch-request what's missing.
+        if (!g_mock) {
+            std::vector<int64_t> ids;
+            const auto &msgs = chat.messages;
+            size_t from = msgs.size() > 80 ? msgs.size() - 80 : 0;
+            for (size_t i = from; i < msgs.size(); i++)
+                for (const telim::data::TextEntity &e : msgs[i].entities)
+                    if (e.customEmojiId) ids.push_back(e.customEmojiId);
+            if (!ids.empty()) telim::stickers::requestCustomEmoji(g_stickers, ids, g_api, false);
+        }
+        if (g_stickers.anyAnimated) cui_request_redraw(ui);
+    }
     executeBatch5Actions(ui, chat.id, action);
     // GIF tab live drive (completion tranche): resolve the GIF search
     // bot once (option -> searchPublicChat), then issue debounced
@@ -7740,6 +7870,7 @@ int main(int argc, char **argv) {
     if (const char *v = std::getenv("TELIM_DEBUG_THREAD")) g_debugThread = v;
     if (const char *v = std::getenv("TELIM_DEBUG_ADMIN")) g_debugAdmin = v;
     if (const char *v = std::getenv("TELIM_DEBUG_FORUM")) g_debugForum = v;
+    if (const char *v = std::getenv("TELIM_DEBUG_PICKER")) g_debugPicker = v;
     if (const char *dt = std::getenv("TELIM_DEBUG_TAB")) {
         int tab = std::atoi(dt);
         if (tab >= 0 && tab < 4) g_fluid.inspectorTab = tab;

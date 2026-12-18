@@ -163,6 +163,7 @@ struct TextEntity {
     std::string type;
     std::string url;
     std::string language;
+    int64_t customEmojiId = 0;  // textEntityTypeCustomEmoji (batch 8)
 };
 
 // Entities of a td_api `formattedText` (its "entities" array).

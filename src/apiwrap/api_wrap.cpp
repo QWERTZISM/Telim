@@ -1257,6 +1257,18 @@ int64_t ApiWrap::sendAnimation(int64_t chatId, int32_t fileId) {
     return trackSend(req, echo.sendingId);
 }
 
+int64_t ApiWrap::sendPrepared(int64_t chatId, Json req, const std::string &echoText) {
+    data::Session::LocalEcho echo = session_.insertLocalMessage(chatId, echoText, "Text");
+    if (echo.tempId == 0) return 0;
+    bool reorder = false;
+    if (const Json *o = req.find("options"))
+        if (const Json *u = o->find("update_order_of_installed_sticker_sets")) reorder = u->asBool();
+    Json opts = sendOptions(SendOptions(), echo.sendingId);
+    opts.set("update_order_of_installed_sticker_sets", Json::makeBool(reorder));
+    req.set("options", std::move(opts));
+    return trackSend(req, echo.sendingId);
+}
+
 int64_t ApiWrap::sendChatAction(int64_t chatId, const std::string &actionType,
                                 int32_t progress) {
     Json action = obj(actionType.c_str());

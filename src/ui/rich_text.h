@@ -49,11 +49,14 @@ enum Style : uint32_t {
     kPre = 1u << 6,
     kLink = 1u << 7,   // clickable URL (url field set)
     kEntity = 1u << 8, // link-coloured, not clickable (mention, hashtag...)
+    kCustomEmoji = 1u << 9, // custom emoji: url is "ce:<id>"; the alt text is the fallback
 };
 
 // Style bits for one td_api textEntityType name ("textEntityTypeBold").
 // Unknown / unrendered types return kPlain.
 uint32_t styleForType(const std::string &type);
+// The custom emoji id of a kCustomEmoji run ("ce:<id>" -> id), else 0.
+int64_t customEmojiIdOf(const std::string &url);
 
 // Entities from a td_api `formattedText` object (its "entities" array).
 std::vector<data::TextEntity> entitiesFromFormattedText(const Json &ft);

@@ -569,7 +569,9 @@ void testRichText() {
     CHECK(rt::buildSpans("", ov).empty());
     CHECK(rt::styleForType("textEntityTypeMention") == rt::kEntity);
     CHECK(rt::styleForType("textEntityTypePreCode") == rt::kPre);
-    CHECK(rt::styleForType("textEntityTypeCustomEmoji") == rt::kPlain);
+    // Batch 8: custom emoji are drawn (sticker image, alt-text fallback).
+    CHECK(rt::styleForType("textEntityTypeCustomEmoji") == rt::kCustomEmoji);
+    CHECK(rt::styleForType("textEntityTypeBlockQuote") == rt::kPlain);
 
     // Wrapping: 7px per char, 70px lines -> 10 chars.
     auto lines = rt::layoutText("hello world again", {}, 70, fakeMeasure);

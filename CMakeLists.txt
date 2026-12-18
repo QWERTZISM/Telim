@@ -84,6 +84,31 @@ target_include_directories(telim PRIVATE
                            ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
 target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
 
+# Batch 8: animated (TGS) stickers render with rlottie (MIT), linked from
+# the system (apt install librlottie-dev) and never vendored. Without it
+# the build still succeeds and TGS stickers draw their static fallback.
+option(TELIM_WITH_RLOTTIE "Render animated TGS stickers with a system rlottie" ON)
+set(TELIM_HAVE_RLOTTIE OFF)
+if(TELIM_WITH_RLOTTIE)
+    pkg_check_modules(RLOTTIE QUIET rlottie)
+    if(RLOTTIE_FOUND)
+        set(TELIM_HAVE_RLOTTIE ON)
+        message(STATUS "rlottie ${RLOTTIE_VERSION}: animated TGS stickers on")
+    else()
+        message(WARNING "rlottie not found (librlottie-dev): TGS stickers draw a static fallback")
+    endif()
+endif()
+function(telim_use_rlottie target)
+    if(TELIM_HAVE_RLOTTIE)
+        target_compile_definitions(${target} PRIVATE TELIM_HAVE_RLOTTIE)
+        target_include_directories(${target} PRIVATE ${RLOTTIE_INCLUDE_DIRS})
+        target_link_directories(${target} PRIVATE ${RLOTTIE_LIBRARY_DIRS})
+        target_link_libraries(${target} PRIVATE ${RLOTTIE_LIBRARIES})
+    endif()
+endfunction()
+target_sources(telim PRIVATE src/media/sticker_anim.cpp)
+telim_use_rlottie(telim)
+
 # Wallet BOC builder (Worker A): cell hashing uses OpenSSL EVP SHA-256.
 find_package(OpenSSL REQUIRED)
 target_link_libraries(telim PRIVATE OpenSSL::Crypto)
@@ -105,7 +130,9 @@ target_sources(telim PRIVATE
                src/ui/admin.cpp
                src/ui/admin_view.cpp
                src/ui/forum.cpp
-               src/ui/forum_view.cpp)
+               src/ui/forum_view.cpp
+               src/ui/stickers.cpp
+               src/ui/stickers_view.cpp)
 
 # Profiles + settings tranche (info panes, settings screens, profile
 # parsing, local settings store).
@@ -749,6 +776,32 @@ if(BUILD_TESTING)
         target_link_libraries(test_forum_topics PRIVATE Td::TdJson)
     endif()
     add_test(NAME forum_topics COMMAND test_forum_topics)
+
+    # Batch 8: stickers, emoji, GIFs (parsing, store and updates, set box
+    # actions, emoji categories / skin tones / search, custom emoji and
+    # frame caches, TGS via rlottie, WEBM via FFmpeg, request shapes,
+    # view routing and sends).
+    add_executable(test_stickers_emoji tests/test_stickers_emoji.cpp
+                   src/ui/stickers.cpp src/ui/stickers_view.cpp
+                   src/media/sticker_anim.cpp src/media/ffmpeg_util.cpp
+                   src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/ui/rich_text.cpp)
+    target_include_directories(test_stickers_emoji PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_stickers_emoji PRIVATE -Wall -Wextra)
+    target_link_libraries(test_stickers_emoji PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES} ZLIB::ZLIB)
+    telim_use_rlottie(test_stickers_emoji)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_stickers_emoji PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME stickers_emoji COMMAND test_stickers_emoji)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp

@@ -801,8 +801,12 @@ void parseMedia(Message &out, const Json &content) {
         md.width = (int)fieldInt(*st, "width");
         md.height = (int)fieldInt(*st, "height");
         md.stickerEmoji = fieldStr(*st, "emoji");
-        md.isAnimatedSticker = fieldBool(*st, "is_animated");
-        md.isVideoSticker = fieldBool(*st, "is_video");
+        // sticker.format (stickerFormatTgs / Webm); older layers had
+        // is_animated / is_video flags.
+        const Json *fmt = st->find("format");
+        std::string ft = fmt && fmt->isObject() ? fmt->tdType() : std::string();
+        md.isAnimatedSticker = ft == "stickerFormatTgs" || fieldBool(*st, "is_animated");
+        md.isVideoSticker = ft == "stickerFormatWebm" || fieldBool(*st, "is_video");
     } else if (t == "messageVideoNote") {
         md.kind = "videoNote";
         const Json *vn = objField("video_note");
@@ -829,6 +833,8 @@ std::vector<TextEntity> parseTextEntities(const Json &formattedText) {
         te.type = type->tdType();
         te.url = fieldStr(*type, "url");
         te.language = fieldStr(*type, "language");
+        if (te.type == "textEntityTypeCustomEmoji")
+            te.customEmojiId = fieldInt(*type, "custom_emoji_id");
         out.push_back(std::move(te));
     }
     return out;
