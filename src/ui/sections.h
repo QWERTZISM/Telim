@@ -59,6 +59,15 @@ Json unpinAllRequest(int64_t chatId);
 Json messageThreadRequest(int64_t chatId, int64_t messageId);
 Json threadHistoryRequest(int64_t chatId, int64_t messageId,
                           int64_t fromMessageId, int limit);
+// Batch 7: topic histories.
+Json forumTopicHistoryRequest(int64_t chatId, int32_t forumTopicId,
+                              int64_t fromMessageId, int limit);
+Json savedTopicHistoryRequest(int64_t savedTopicId, int64_t fromMessageId, int limit);
+// searchSavedMessages (tag filter; topic 0 = all Saved Messages).
+Json searchSavedRequest(int64_t savedTopicId, const Json &tag, const std::string &query,
+                        int64_t fromMessageId, int limit);
+// The page request the open thread needs next (any mode).
+Json threadPageRequest(const Thread &t, int64_t fromMessageId, int limit);
 
 // --------------------------------------------------------- scheduled
 // "Today at 18:00" / "Tomorrow at 09:00" / "Mon, 22 Dec at 09:00" /
@@ -89,6 +98,20 @@ struct Thread {
     int64_t infoExtra = 0;
     int64_t historyExtra = 0;
     char draft[4097] = "";
+    // Batch 7: the same view shows a forum topic (forumTopicId; sends
+    // with messageTopicForum, pages with getForumTopicHistory) or a
+    // Saved Messages topic (savedTopicId; read-only, pages with
+    // getSavedMessagesTopicHistory, or searchSavedMessages when a tag
+    // filter is set). `title` / `subtitle` replace "Replies".
+    int32_t forumTopicId = 0;
+    int64_t savedTopicId = 0;
+    bool savedMode = false;      // a Saved Messages topic / tag view
+    Json savedTag;               // ReactionType filter (null = none)
+    std::string title;
+    std::string subtitle;
+    bool closed = false;         // closed forum topic
+    bool canSendClosed = false;  // admins / the creator may still post
+    bool readOnly = false;
     // The list view state (a history::HistoryState of its own, so the
     // chat's scroll position is untouched while the thread is open).
     history::HistoryState view;

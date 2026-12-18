@@ -180,6 +180,49 @@ Json threadHistoryRequest(int64_t chatId, int64_t messageId,
     return r;
 }
 
+Json forumTopicHistoryRequest(int64_t chatId, int32_t forumTopicId,
+                              int64_t fromMessageId, int limit) {
+    Json r = obj("getForumTopicHistory");
+    r.set("chat_id", Json::makeInt(chatId));
+    r.set("forum_topic_id", Json::makeInt(forumTopicId));
+    r.set("from_message_id", Json::makeInt(fromMessageId));
+    r.set("offset", Json::makeInt(0));
+    r.set("limit", Json::makeInt(limit));
+    return r;
+}
+
+Json savedTopicHistoryRequest(int64_t savedTopicId, int64_t fromMessageId, int limit) {
+    Json r = obj("getSavedMessagesTopicHistory");
+    r.set("saved_messages_topic_id", Json::makeInt(savedTopicId));
+    r.set("from_message_id", Json::makeInt(fromMessageId));
+    r.set("offset", Json::makeInt(0));
+    r.set("limit", Json::makeInt(limit));
+    return r;
+}
+
+Json searchSavedRequest(int64_t savedTopicId, const Json &tag, const std::string &query,
+                        int64_t fromMessageId, int limit) {
+    Json r = obj("searchSavedMessages");
+    r.set("saved_messages_topic_id", Json::makeInt(savedTopicId));
+    r.set("tag", tag);
+    r.set("query", Json::makeStr(query));
+    r.set("from_message_id", Json::makeInt(fromMessageId));
+    r.set("offset", Json::makeInt(0));
+    r.set("limit", Json::makeInt(limit));
+    return r;
+}
+
+Json threadPageRequest(const Thread &t, int64_t fromMessageId, int limit) {
+    if (t.savedMode) {
+        if (t.savedTag.isObject())
+            return searchSavedRequest(t.savedTopicId, t.savedTag, "", fromMessageId, limit);
+        return savedTopicHistoryRequest(t.savedTopicId, fromMessageId, limit);
+    }
+    if (t.forumTopicId != 0)
+        return forumTopicHistoryRequest(t.chatId, t.forumTopicId, fromMessageId, limit);
+    return threadHistoryRequest(t.sourceChatId, t.sourceMessageId, fromMessageId, limit);
+}
+
 // --------------------------------------------------------- scheduled
 std::string scheduledWhen(const data::Message &m, int64_t now) {
     if (m.sendWhenOnline) return "When online";
@@ -232,6 +275,7 @@ std::string previewText(const data::Message &m) {
 
 // ------------------------------------------------------------- thread
 std::string threadTitle(const Thread &t) {
+    if (!t.title.empty()) return t.title;
     std::string base = t.comments ? "Comments" : "Replies";
     if (t.replyCount <= 0) return base;
     return base + " · " + std::to_string(t.replyCount);
@@ -279,8 +323,13 @@ bool observeThreadMessage(Thread &t, data::Session &session, const Json &message
     const Json *cid = message.find("chat_id");
     if (!cid || cid->asInt() != t.chatId) return false;
     data::Message m = session.parseMessage(message);
-    if (m.id == 0 || m.scheduled || m.threadId != t.threadId || m.id == t.threadId)
+    if (t.savedMode) {
+        if (m.id == 0 || m.savedTopicId != t.savedTopicId || t.savedTag.isObject()) return false;
+    } else if (t.forumTopicId != 0) {
+        if (m.id == 0 || m.scheduled || m.forumTopicId != t.forumTopicId) return false;
+    } else if (m.id == 0 || m.scheduled || m.threadId != t.threadId || m.id == t.threadId) {
         return false;
+    }
     if (hasId(t.messages, m.id)) return false;
     t.messages.push_back(m);
     t.replyCount++;
@@ -832,10 +881,9 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
     if (!t.open) return res;
     const fluid::FluidPalette &pal = fluid::fluid_palette(dark);
     // Live: first history page once the thread info is in.
-    if (!mock && t.infoExtra == 0 && t.historyExtra == 0 && t.chatId != 0 &&
+    if (!mock && t.infoExtra == 0 && t.historyExtra == 0 && (t.chatId != 0 || t.savedMode) &&
         t.messages.empty() && !t.atStart && t.error.empty()) {
-        t.historyExtra = api.client().send(
-            threadHistoryRequest(t.sourceChatId, t.sourceMessageId, 0, 50));
+        t.historyExtra = api.client().send(threadPageRequest(t, 0, 50));
     }
     // Header (66px, like the chat header): Back, title, chat name.
     cui_box hdr{};
@@ -857,7 +905,8 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
     cui_column_begin(ui, &tc);
     text(ui, threadTitle(t), 15, CUI_COLOR_FOREGROUND, CUI_FONT_MEDIUM);
     const data::Chat *src = session.chat(t.sourceChatId);
-    text(ui, src ? src->title : std::string(), 12, CUI_COLOR_TEXT_SECONDARY);
+    text(ui, !t.subtitle.empty() ? t.subtitle : (src ? src->title : std::string()), 12,
+         CUI_COLOR_TEXT_SECONDARY);
     cui_box_end(ui);
     cui_box_end(ui);
     cui_separator(ui);
@@ -880,8 +929,8 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
     // Older replies.
     if (a.pageDirection == 0 && !t.atStart) {
         if (!mock && t.historyExtra == 0 && !t.messages.empty())
-            t.historyExtra = api.client().send(threadHistoryRequest(
-                t.sourceChatId, t.sourceMessageId, t.messages.front().id, 50));
+            t.historyExtra = api.client().send(
+                threadPageRequest(t, t.messages.front().id, 50));
         else if (mock)
             t.atStart = true;
     }
@@ -892,8 +941,11 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
         hint.pad_y = 6;
         hint.align = CUI_ALIGN_CENTER;
         cui_column_begin(ui, &hint);
-        text(ui, t.comments ? "No comments yet. Be the first." : "No replies yet.", 13,
-             CUI_COLOR_TEXT_SECONDARY);
+        const char *empty = t.savedMode ? (t.savedTag.isObject() ? "No messages with this tag."
+                                                                 : "No saved messages here.")
+                            : t.forumTopicId != 0 ? "No messages in this topic yet."
+                            : t.comments ? "No comments yet. Be the first." : "No replies yet.";
+        text(ui, empty, 13, CUI_COLOR_TEXT_SECONDARY);
         cui_box_end(ui);
     }
     // Reply bar.
@@ -918,6 +970,21 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
         if (cui_icon_button_ex(ui, CUI_ICON_X, &xb)) t.view.replyToId = 0;
         cui_box_end(ui);
     }
+    if (t.readOnly) return res;
+    if (t.closed && !t.canSendClosed) {
+        // Closed topic: only admins with Manage topics and the topic's
+        // creator may post (forumTopicInfo.is_closed).
+        cui_box cb{};
+        cb.width = CUI_FILL;
+        cb.pad_y = 14;
+        cb.align = CUI_ALIGN_CENTER;
+        cb.bg = CUI_COLOR_SURFACE;
+        cui_column_begin(ui, &cb);
+        text(ui, "The topic is closed. Only admins can send messages.", 13,
+             CUI_COLOR_TEXT_SECONDARY);
+        cui_box_end(ui);
+        return res;
+    }
     // Composer (Fluid: field + 52px round send; inset on the chat bg).
     cui_box comp{};
     comp.dir = CUI_ROW;
@@ -928,7 +995,7 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
     comp.align = CUI_ALIGN_CENTER;
     cui_row_begin(ui, &comp);
     cui_input_opts io{};
-    io.placeholder = t.comments ? "Comment" : "Reply";
+    io.placeholder = t.forumTopicId != 0 ? "Message" : t.comments ? "Comment" : "Reply";
     io.width = CUI_FILL;
     int flags = cui_input_ex(ui, "thread-composer", t.draft, sizeof t.draft, &io);
     cui_button_opts sb{};
@@ -950,12 +1017,14 @@ Result drawThread(cui_ctx *ui, State &st, data::Session &session, ApiWrap &api,
             m.text = txt;
             m.date = (int64_t)std::time(nullptr);
             m.threadId = t.threadId;
+            m.forumTopicId = t.forumTopicId;
             m.replyToId = t.view.replyToId;
             t.messages.push_back(m);
             t.replyCount++;
         } else {
             SendOptions opts;
             opts.threadId = t.threadId;
+            opts.forumTopicId = t.forumTopicId;
             opts.replyToMessageId = t.view.replyToId;
             api.sendText(t.chatId, txt, opts);
         }

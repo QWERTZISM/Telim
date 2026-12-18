@@ -130,6 +130,13 @@ Json messageTopicJson(int64_t threadId) {
     return t;
 }
 
+Json forumTopicJson(int32_t forumTopicId) {
+    if (forumTopicId == 0) return Json();
+    Json t = obj("messageTopicForum");
+    t.set("forum_topic_id", Json::makeInt(forumTopicId));
+    return t;
+}
+
 Json ApiWrap::messageTopic(int64_t threadId) {
     return messageTopicJson(threadId);
 }
@@ -808,7 +815,7 @@ int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
     // message lands in the scheduled list / the thread view from its
     // update), so they go out untracked.
     const bool noEcho = opts.scheduleDate != 0 || opts.sendWhenOnline ||
-                        opts.threadId != 0;
+                        opts.threadId != 0 || opts.forumTopicId != 0;
     data::Session::LocalEcho echo;
     if (!noEcho) {
         echo = session_.insertLocalMessage(chatId, text, "Text");
@@ -826,7 +833,8 @@ int64_t ApiWrap::sendText(int64_t chatId, const std::string &text,
     content.set("clear_draft", Json::makeBool(opts.clearDraft));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageTopic(opts.threadId));
+    req.set("topic_id", opts.forumTopicId != 0 ? forumTopicJson(opts.forumTopicId)
+                                             : messageTopic(opts.threadId));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());
@@ -839,7 +847,7 @@ int64_t ApiWrap::sendFormattedText(int64_t chatId, const std::string &plain,
                                    const Json &formatted,
                                    const SendOptions &opts) {
     const bool noEcho = opts.scheduleDate != 0 || opts.sendWhenOnline ||
-                        opts.threadId != 0;
+                        opts.threadId != 0 || opts.forumTopicId != 0;
     data::Session::LocalEcho echo;
     if (!noEcho) {
         echo = session_.insertLocalMessage(chatId, plain, "Text");
@@ -857,7 +865,8 @@ int64_t ApiWrap::sendFormattedText(int64_t chatId, const std::string &plain,
     content.set("clear_draft", Json::makeBool(opts.clearDraft));
     Json req = obj("sendMessage");
     req.set("chat_id", Json::makeInt(chatId));
-    req.set("topic_id", messageTopic(opts.threadId));
+    req.set("topic_id", opts.forumTopicId != 0 ? forumTopicJson(opts.forumTopicId)
+                                             : messageTopic(opts.threadId));
     req.set("reply_to", inputReplyTo(opts.replyToMessageId));
     req.set("options", sendOptions(opts, echo.sendingId));
     req.set("reply_markup", Json());

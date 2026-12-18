@@ -292,7 +292,10 @@ void Session::upsertChat(const Json &chat) {
                                  ? fieldBool(*perm, "can_send_basic_messages")
                                  : true;
     if (const Json *perm = chat.find("permissions"))
-        if (perm->isObject()) c.canPinMessages = fieldBool(*perm, "can_pin_messages");
+        if (perm->isObject()) {
+            c.canPinMessages = fieldBool(*perm, "can_pin_messages");
+            c.canCreateTopics = fieldBool(*perm, "can_create_topics");
+        }
     c.hasScheduledMessages = fieldBool(chat, "has_scheduled_messages");
     if (const Json *type = chat.find("type")) {
         c.supergroupId = fieldInt(*type, "supergroup_id");
@@ -880,6 +883,12 @@ Message Session::messageFromTl(const Json &m) {
         out.threadId = fieldInt(*tp, "message_thread_id");
     else
         out.threadId = fieldInt(m, "message_thread_id");
+    if (const Json *tp = m.find("topic_id"); tp && tp->isObject()) {
+        if (tp->tdType() == "messageTopicForum")
+            out.forumTopicId = (int32_t)fieldInt(*tp, "forum_topic_id");
+        else if (tp->tdType() == "messageTopicSavedMessages")
+            out.savedTopicId = fieldInt(*tp, "saved_messages_topic_id");
+    }
     out.isChannelPost = fieldBool(m, "is_channel_post");
     if (const Json *ii = m.find("interaction_info"); ii && ii->isObject())
         if (const Json *ri = ii->find("reply_info"); ri && ri->isObject()) {
@@ -2046,9 +2055,11 @@ bool Session::applySupergroup(const Json &sg) {
     const Json *st = sg.find("status");
     if (id == 0 || !st) return false;
     bool any = false;
+    const Json *forum = sg.find("is_forum");
     for (Chat &c : chats_)
         if (c.supergroupId == id) {
             applyMemberStatus(c, *st);
+            if (forum) c.isForum = forum->asBool();
             any = true;
         }
     return any;

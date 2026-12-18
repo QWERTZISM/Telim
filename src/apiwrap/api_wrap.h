@@ -85,6 +85,9 @@ struct SendOptions {
     int64_t paidStarCount = 0;
     // Batch 5: reply thread / comments (topic_id messageTopicThread).
     int64_t threadId = 0;
+    // Batch 7: forum topic (topic_id messageTopicForum); wins over
+    // threadId when set.
+    int32_t forumTopicId = 0;
 };
 
 // One item of an album send.
@@ -556,5 +559,7 @@ Json readAllChatPollVotesRequest(int64_t chatId);
 // TDLib reject searchChatMessages (stuck shared-media spinner,
 // live-verified 16 Dec 2026).
 Json messageTopicJson(int64_t threadId);
+// Batch 7: messageTopicForum (null when 0).
+Json forumTopicJson(int32_t forumTopicId);
 
 }  // namespace telim
