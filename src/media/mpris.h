@@ -194,6 +194,12 @@ bool parseBusAddress(const std::string &address, std::string &path,
 // The SASL auth line for EXTERNAL auth ("\0AUTH EXTERNAL <hex uid>\r\n").
 std::string authExternalLine();
 
+// Connect an AF_UNIX socket to the session bus ($DBUS_SESSION_BUS_ADDRESS,
+// else the ~/.dbus/session-bus file). Returns the fd, or -1 with
+// `error` set. Shared by the MPRIS service and the desktop
+// notifications client (batch 9) — no auth is done here.
+int connectSessionBus(std::string *error);
+
 }  // namespace dbus
 
 // ---------------------------------------------------------------- service

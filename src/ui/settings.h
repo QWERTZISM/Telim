@@ -35,6 +35,7 @@
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
 #include "data/settings_store.h"
+#include "ui/settings_extra.h"
 #include "ui/shell.h"
 
 namespace telim::settingsui {
@@ -100,6 +101,12 @@ enum class Screen {
     Premium,
     PowerSaving,
     News,  // TODO(P3): no TDLib coverage; deferred placeholder only
+    // Batch 9 (settings fill-in).
+    Appearance,        // System / Light / Dark, text size, chat background
+    AutoDownload,      // getAutoDownloadSettingsPresets / setAutoDownloadSettings
+    Proxy,             // getProxies / addProxy / pingProxy …
+    FolderEdit,        // createChatFolder / editChatFolder + invite links
+    NotifyExceptions,  // getChatNotificationSettingsExceptions
 };
 
 const char *screenId(Screen s);
@@ -167,6 +174,11 @@ struct SettingsUiState {
     bool ringtonesRequested = false;
     int selfDestructRequested = 0;
     bool usernameRequested = false;
+    // Batch 9: data and per-screen state of the filled-in screens, and
+    // the notification centre (owned by main.cpp; null in tests that do
+    // not wire one).
+    settingsx::State extra;
+    notify::Center *center = nullptr;
 };
 
 Screen currentScreen(const SettingsUiState &state);

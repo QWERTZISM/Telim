@@ -109,6 +109,17 @@ endfunction()
 target_sources(telim PRIVATE src/media/sticker_anim.cpp)
 telim_use_rlottie(telim)
 
+# Batch 9: desktop notifications over org.freedesktop.Notifications (the
+# D-Bus wire code shared with MPRIS — no libdbus), the notification
+# centre, a generated notification tone (PulseAudio) and the settings
+# fill-in screens (storage, auto-download, proxy, folders, appearance).
+target_sources(telim PRIVATE
+               src/platform/notifications.cpp
+               src/platform/notify_center.cpp
+               src/media/notify_sound.cpp
+               src/ui/settings_extra.cpp
+               src/ui/settings_extra_view.cpp)
+
 # Wallet BOC builder (Worker A): cell hashing uses OpenSSL EVP SHA-256.
 find_package(OpenSSL REQUIRED)
 target_link_libraries(telim PRIVATE OpenSSL::Crypto)
@@ -441,7 +452,9 @@ if(BUILD_TESTING)
                    src/wallet/journal.cpp src/wallet/toncenter.cpp
                    src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
-                   src/media/ocr.cpp)
+                   src/media/ocr.cpp
+                   src/ui/settings_extra.cpp src/ui/settings_extra_view.cpp
+                   src/platform/notify_center.cpp)
     target_include_directories(test_profiles_settings PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_profiles_settings PRIVATE -Wall -Wextra)
@@ -561,7 +574,9 @@ if(BUILD_TESTING)
                    src/wallet/journal.cpp src/wallet/toncenter.cpp
                    src/wallet/signer.cpp src/wallet/wallet_signer.cpp
                    src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp
-                   src/media/ocr.cpp)
+                   src/media/ocr.cpp
+                   src/ui/settings_extra.cpp src/ui/settings_extra_view.cpp
+                   src/platform/notify_center.cpp)
     target_include_directories(test_statistics PRIVATE src
                                ${FFMPEG_INCLUDE_DIRS})
     target_compile_options(test_statistics PRIVATE -Wall -Wextra)
@@ -802,6 +817,31 @@ if(BUILD_TESTING)
         target_link_libraries(test_stickers_emoji PRIVATE Td::TdJson)
     endif()
     add_test(NAME stickers_emoji COMMAND test_stickers_emoji)
+
+    # Batch 9: notifications + settings fill-in (D-Bus Notify encoding
+    # and a fake-bus round trip, notification policy / grouping /
+    # actions / DND, the generated tone, storage, auto-download, proxy,
+    # folder, background and exception request shapes and routing).
+    add_executable(test_notify_settings tests/test_notify_settings.cpp
+                   src/platform/notifications.cpp
+                   src/platform/notify_center.cpp
+                   src/media/notify_sound.cpp
+                   src/media/mpris.cpp src/media/audio.cpp
+                   src/media/ffmpeg_util.cpp
+                   src/ui/settings_extra.cpp src/ui/settings_extra_view.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/data/settings_store.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp)
+    target_include_directories(test_notify_settings PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
+    target_compile_options(test_notify_settings PRIVATE -Wall -Wextra)
+    target_link_libraries(test_notify_settings PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_notify_settings PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME notify_settings COMMAND test_notify_settings)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp

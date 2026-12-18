@@ -767,6 +767,11 @@ int connectBusSocket(std::string *error) {
 
 }  // namespace
 
+int dbus::connectSessionBus(std::string *error) {
+    std::string dummy;
+    return connectBusSocket(error ? error : &dummy);
+}
+
 MprisService::MprisService() = default;
 
 MprisService::~MprisService() { stop(); }

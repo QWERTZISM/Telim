@@ -245,6 +245,29 @@ public:
     }
     void setDictationLiveText(bool v) { setBool("dictation_live_text", v); }
 
+    // --- batch 9: notifications, do-not-disturb, appearance --------------
+    // Do not disturb: unix seconds until which every desktop
+    // notification and sound is held back (0 = off).
+    int64_t dndUntil() const { return getInt("dnd_until", 0); }
+    void setDndUntil(int64_t v) { setInt("dnd_until", v); }
+    // Theme mode: 0 = follow the system, 1 = light, 2 = dark. Without a
+    // saved mode the old dark flag decides (light/dark).
+    int themeMode() const {
+        return (int)getInt("theme_mode", dark() ? 2 : 1);
+    }
+    void setThemeMode(int v) { setInt("theme_mode", v); }
+    // Text scale in percent (80..150, default 100).
+    int fontScalePercent() const {
+        int64_t v = getInt("font_scale", 100);
+        return (int)(v < 80 ? 80 : v > 150 ? 150 : v);
+    }
+    void setFontScalePercent(int v) { setInt("font_scale", v); }
+    // Chat background beyond the Fluid wallpapers: "" (none),
+    // "solid:RRGGBB", "gradient:RRGGBB:RRGGBB" or "cloud:<id>:<fill>"
+    // (a server background; its fill colours draw locally).
+    std::string chatBackground() const { return get("chat_bg", ""); }
+    void setChatBackground(const std::string &v) { set("chat_bg", v); }
+
     // Raw access (tests + the settings search index).
     std::string get(const std::string &key,
                     const std::string &fallback) const;
