@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Stories + inspector batch 4](#stories--inspector-batch-4--stories-strip-inspector-formatted-bubbles-18-dec-2026)
-  — the latest tranche; batches 3, 2 and 1 follow it
+- [Forum batch 7](#forum-batch-7--forum-topics-and-saved-messages-topics-18-dec-2026)
+  — the latest tranche; batches 6 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -54,6 +54,105 @@ specific screen at startup for screenshots, e.g.
 `TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Forum batch 7 — forum topics and Saved Messages topics (18 Dec 2026)
+
+Branch `feature/forum-topics`, cut from `main` at `7e1a338` (after
+PR #12). Implements roadmap batch 7 from the 16 Dec gap audit. TDLib
+calls were checked against `td_api.tl` on tdlib/td master (18 Dec
+2026); the exact signatures are listed at the top of
+`src/ui/forum.h`. tdesktop was read as behaviour reference only
+(forum topic rows, the topic data model, the edit topic box, Saved
+Messages sublists); no code copied.
+
+**Layout:** `src/ui/forum.{h,cpp}` is the logic half (parsing,
+ordering, updates, rights, the row menu, validation, request shapes,
+mock data; no drawing) and `src/ui/forum_view.{h,cpp}` draws and
+routes. A topic opens in the batch 5 thread view: `sections::Thread`
+gained `forumTopicId`, `savedTopicId` / `savedMode` / `savedTag`, a
+`title` / `subtitle`, `closed` / `canSendClosed` and `readOnly`, and
+`threadPageRequest()` picks the history call for the mode
+(`getMessageThreadHistory`, `getForumTopicHistory`,
+`getSavedMessagesTopicHistory`, or `searchSavedMessages` for a tag).
+Sends carry `topic_id` `messageTopicForum` (`SendOptions::forumTopicId`,
+which wins over `threadId`); `Message` parses `forumTopicId` and
+`savedTopicId` from `message.topic_id`; `Chat` gained `isForum` (from
+`supergroup.is_forum`) and `canCreateTopics` (chat permissions).
+
+**Topic list:** a forum supergroup shows its topics in the chat column
+in place of the history: header with the group, topic count, New topic
+(owners, admins and members with Create topics) and Manage; a topic
+search; 64 px flat rows with the coloured icon circle (letter fallback;
+`#` for General), name, closed / hidden marks, last-message preview
+with the sender's first name, time, unread and mention badges, and a
+pin mark. Pinned topics come first in the server's pinned order, then
+by `order`. Live lists page with `getForumTopics` offsets (Show more
+topics) and follow `updateForumTopicInfo`, `updateForumTopic` and
+`updateNewMessage`. Right-click opens the row menu: Open, Pin / Unpin
+with Move up / Move down for pinned topics (`setPinnedForumTopics`),
+Edit, Close / Reopen, Hide / Show General, Delete topic… (confirmed,
+names the topic). Members see only what their rights allow (their own
+topics can be edited, closed and deleted).
+
+**Create / edit:** the box takes a name (1–128 characters), one of the
+six Telegram icon colours (create only) and an optional custom emoji
+id. `editForumTopic` cannot change the icon colour after creation,
+only the custom emoji (`edit_icon_custom_emoji`), so the edit box says
+so instead of offering colours. General can only be renamed.
+
+**Topic chat:** the thread view with the topic's name and the group as
+subtitle, its history and a composer that sends into the topic. A
+closed topic replaces the composer with "The topic is closed. Only
+admins can send messages." for members without Manage topics (admins
+and the topic's creator can still post); reopening elsewhere updates
+the open view.
+
+**Forum toggle:** Edit group has a Topics section with the switch
+(`toggleSupergroupIsForum`, classic list: no tabs, no sidebar) for
+owners and admins who may change the info. Basic groups get a note:
+topics need a supergroup. The permissions screen already lists Create
+topics and the admin editor Manage topics for forums (batch 6).
+
+**Saved Messages topics:** Saved Messages opens as sub-chats by source
+chat (`loadSavedMessagesTopics`, topics arrive as
+`updateSavedMessagesTopic`; My Notes and Author Hidden are their own
+rows): pinned first, then by order. A sub-chat opens read-only in the
+thread view. Right-click: Open, Pin / Unpin (5 pinned without
+Premium), Delete chat… (`deleteSavedMessagesTopicHistory`, confirmed).
+The tag bar shows `getSavedMessagesTags` as chips (emoji, label,
+count); a chip lists every message with that tag
+(`searchSavedMessages`), right-click adds or edits its label (up to 12
+characters, `setSavedMessagesTagLabel`). View as messages returns to
+the plain Saved Messages history; the folder button in its header goes
+back to the sub-chats.
+
+**Fixes on the way:** `sections.h` needed a forward declaration of
+`Thread` for `threadPageRequest` (the WIP commit did not compile).
+
+**Tests:** `tests/test_forum_topics.cpp` (CTest `forum_topics`, 240
+checks): icons, page merging and ordering, updates, pinned moves and
+visible rows, labels, rights and the row menu for owner and member,
+name rules, every request shape (including no colour on edit, the
+forum toggle diff), topic ids on messages and chats, Saved Messages
+sub-chats and tags, the mock data, and the view routing (topic and
+sub-chat opening, live answers consumed, errors to toasts). ctest
+50/50.
+
+**Dev overrides (mock):** `TELIM_DEBUG_FORUM=list|topic|general|closed|
+create|edit|menu|delete|toggle|saved|saved-topic|saved-menu|tag|
+tag-edit|messages`. Mock data adds "Trail Club" (-13), a forum the
+viewer owns with eight topics (two pinned, two closed, General), and
+five Saved Messages sub-chats with three tags.
+
+**Screenshots:** `shots/batch7/` in the build tree (light 1440x900,
+dark 1440x900 and 1024x768 for the topic list and a topic).
+
+**Limits:** live TDLib paths are untested (mock and unit tests only);
+custom emoji icons draw as the letter fallback and tag emoji need a
+colour-emoji font (the chips show only label and count without one);
+no forum tabs / sidebar layout; topic search filters the loaded list
+rather than querying the server; General is paged and sent with
+`forum_topic_id` 1, unverified against a live server.
 
 ## Admin batch 6 — groups and channels administration (18 Dec 2026)
 

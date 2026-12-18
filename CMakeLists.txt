@@ -103,7 +103,9 @@ target_sources(telim PRIVATE
                src/ui/inspector.cpp
                src/ui/sections.cpp
                src/ui/admin.cpp
-               src/ui/admin_view.cpp)
+               src/ui/admin_view.cpp
+               src/ui/forum.cpp
+               src/ui/forum_view.cpp)
 
 # Profiles + settings tranche (info panes, settings screens, profile
 # parsing, local settings store).
@@ -723,6 +725,30 @@ if(BUILD_TESTING)
         target_link_libraries(test_groups_admin PRIVATE Td::TdJson)
     endif()
     add_test(NAME groups_admin COMMAND test_groups_admin)
+
+    # Batch 7: forum topics (parsing, ordering, updates, rights, menu,
+    # request shapes, topic sends / histories) and Saved Messages
+    # topics + tags; view routing into the thread view.
+    add_executable(test_forum_topics tests/test_forum_topics.cpp
+                   src/ui/forum.cpp src/ui/forum_view.cpp src/ui/admin.cpp
+                   src/ui/sections.cpp
+                   src/ui/completion.cpp src/ui/boxes/peer_list_box.cpp
+                   src/ui/inline_bots.cpp src/ui/chat_helpers.cpp
+                   src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_forum_topics PRIVATE src
+                               ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_forum_topics PRIVATE -Wall -Wextra)
+    target_link_libraries(test_forum_topics PRIVATE cui::cui
+                          ${FFMPEG_LIBRARIES})
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_forum_topics PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME forum_topics COMMAND test_forum_topics)
 
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp

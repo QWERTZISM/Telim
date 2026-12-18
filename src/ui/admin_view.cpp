@@ -232,6 +232,7 @@ void mockSaveSettings(View &v, data::Session &session) {
     if (data::Chat *c = session.chat(v.chatId)) {
         c->title = w.settings.title;
         c->slowModeDelay = isChannel(w.settings) ? 0 : w.settings.slowModeDelay;
+        c->isForum = w.settings.forum;
     }
 }
 
@@ -303,6 +304,7 @@ void openManage(View &v, const data::Chat &chat, data::Session &session, ApiWrap
     if (mock) {
         if (!w.settings.loaded) w = mockWorld(chat, session, now());
         w.settings.title = chat.title;
+        w.settings.forum = chat.isForum;
     } else {
         w.settings.chatId = chat.id;
         w.settings.title = chat.title;
@@ -682,6 +684,22 @@ void drawEdit(Ctx &c) {
                                         : "Hidden: new members see messages from when they join.");
     sectionEnd(ui);
 
+    // Batch 7: topics (forum). Supergroups only, owner or an admin who
+    // may change the info; turning it on replaces the chat history with
+    // the topic list.
+    if (!isChannel(e) && (e.isOwner || e.myRights.changeInfo)) {
+        sectionBegin(ui, "Topics");
+        if (basic) {
+            note(ui, "Topics are available in supergroups. A group becomes a supergroup "
+                     "when you make it public.");
+        } else {
+            switchRow(ui, "Topics", &e.forum,
+                      e.forum ? "The group is divided into topics created by admins or members."
+                              : "Divide the group into topics created by admins or members.");
+        }
+        sectionEnd(ui);
+    }
+
     sectionBegin(ui, "Manage");
     if (!isChannel(e)) {
         std::string perm = std::to_string(enabledCount(e.permissions, e.forum)) + "/" +
@@ -742,7 +760,11 @@ void saveEdit(Ctx &c) {
         for (const Json &r : diffRequests(c.w.settings, v.edit)) op(c, r, "save the changes");
         c.w.settings = v.edit;
         c.w.settings.photoPath.clear();
-        if (data::Chat *ch = c.session.chat(v.chatId)) ch->title = v.edit.title;
+        if (data::Chat *ch = c.session.chat(v.chatId)) {
+            ch->title = v.edit.title;
+            if (!isChannel(v.edit) && v.edit.kind != ChatKind::BasicGroup)
+                ch->isForum = v.edit.forum;
+        }
     }
     v.edit.photoPath.clear();
     v.photoBuf[0] = 0;

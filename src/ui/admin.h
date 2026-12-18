@@ -239,6 +239,9 @@ void applyFullInfo(ChatSettings &s, const Json &fullInfo);
 // username, slow mode, linked chat or hidden history (TDLib would
 // upgrade them first; Telim does not do that silently).
 std::vector<Json> diffRequests(const ChatSettings &before, const ChatSettings &after);
+// Batch 7: toggleSupergroupIsForum (supergroups only; a basic group
+// must be upgraded first).
+Json forumRequest(int64_t supergroupId, bool isForum);
 
 // Slow mode steps (seconds) and labels ("Off", "10s", "1m", "1h").
 const std::vector<int> &slowModeSteps();

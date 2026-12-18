@@ -91,6 +91,12 @@ an overlay panel and then a single pane on smaller windows.
   delete
 - Comments on channel posts and reply threads in groups, with replies
   sent into the thread
+- Forum groups: a topic list with unread and mention badges, topic
+  search, and topic chats; create topics with a name, colour and
+  custom emoji, edit, pin and reorder, close and reopen, hide General,
+  and delete topics where your rights allow
+- Saved Messages as chats grouped by where each message came from, with
+  pinning, deleting a chat, and tags you can name and filter by
 
 **Media**
 - Photo viewer with zoom and pan, album navigation and saving
@@ -117,7 +123,7 @@ an overlay panel and then a single pane on smaller windows.
   public or private link
 - Edit a group or channel: name, description, photo, public link,
   permissions, slow mode, allowed reactions, discussion group,
-  signatures, content protection and history for new members
+  signatures, content protection, history for new members and topics
 - Administrators with per-right control and custom titles; removed
   users and per-member restrictions with a duration
 - Invite links: create links with a name, expiry, usage limit or admin

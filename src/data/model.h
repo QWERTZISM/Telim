@@ -313,6 +313,10 @@ struct Message {
     // Thread the message belongs to (message.topic_id messageTopicThread
     // or the older message_thread_id field); 0 = none.
     int64_t threadId = 0;
+    // Batch 7: forum topic (topic_id messageTopicForum) and Saved
+    // Messages topic (messageTopicSavedMessages); 0 = none.
+    int32_t forumTopicId = 0;
+    int64_t savedTopicId = 0;
     // interaction_info.reply_info: comments (channel posts with a
     // discussion group) or replies (supergroup threads).
     bool hasReplyInfo = false;
@@ -427,6 +431,11 @@ struct Chat {
     // chat.permissions.can_pin_messages.
     bool hasScheduledMessages = false;
     bool canPinMessages = false;
+    // Batch 7: the supergroup is a forum (supergroup.is_forum, via
+    // updateSupergroup) and members may create topics
+    // (chat.permissions.can_create_topics).
+    bool isForum = false;
+    bool canCreateTopics = false;
     std::vector<Message> messages;  // oldest first, capped at kMaxMessages
 };
 
