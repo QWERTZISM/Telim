@@ -67,7 +67,8 @@ struct Hit {
         Link, Spoiler,  // batch 4: rich text (url in emoji, spoiler id in kbRow)
         // batch 5: poll option (index in kbRow), poll footer action
         // (name in emoji), checklist task (id in kbRow), comments entry
-        PollOption, PollAction, Task, Comments
+        PollOption, PollAction, Task, Comments,
+        Transcribe, TranscriptToggle  // batch 10
     } kind = Bubble;
     cui_rect r{};
     int64_t messageId = 0;
@@ -389,6 +390,13 @@ uint64_t rowSignature(const LayoutInput &in) {
             h = hl::hashMix(h, e.type);
         }
         h = hl::hashMix(h, m.replyMarkupJson);
+        if (in.state && in.state->messageExtras) {
+            MessageExtras ex = in.state->messageExtras(m);
+            h = hl::hashMix(h, (int64_t)(ex.replaceText ? 1 : 0) + ex.transcribe * 2 +
+                                   (ex.expanded ? 64 : 0));
+            h = hl::hashMix(h, ex.text);
+            h = hl::hashMix(h, ex.transcript);
+        }
         h = hl::hashMix(h, (int64_t)in.connected);
         h = hl::hashMix(h, (int64_t)m.media.isLocal);
         h = hl::hashMix(h, m.media.downloadedSize);
@@ -620,6 +628,76 @@ float layoutChecklist(const LayoutInput &in, const data::Message &m,
     return y;
 }
 
+// ---------------------------------------------------------------- batch 10
+// The "Aa" Transcribe button (28 px, rounded) of a voice / round video
+// message; a spinner-like dots label while pending, chevron when done.
+void layoutTranscribeButton(std::vector<Cmd> &inner, std::vector<Hit> &hits,
+                            const data::Message &m, const MessageExtras &ex,
+                            const Measure &M, const Palette &pal, float x, float y) {
+    (void)M;
+    const bool mine = m.mine;
+    cui_color bg = mine ? withAlpha(pal.outgoingText, 0.18f)
+                        : withAlpha(pal.accent, pal.dark ? 0.22f : 0.12f);
+    cui_color fg = mine ? pal.outgoingText : pal.accent;
+    cui_rect r{x, y, 28, 28};
+    addRect(inner, r, CUI_CORNERS(8), bg);
+    if (ex.transcribe == 2) {
+        addText(inner, x + 6, y + 6, "\xE2\x80\xA6", CUI_FONT_MEDIUM, 14, fg);
+    } else if (ex.transcribe == 3) {
+        addIcon(inner, r, ex.expanded ? CUI_ICON_CHEVRON_UP : CUI_ICON_CHEVRON_DOWN, 16, fg);
+    } else if (ex.transcribe == 4) {
+        addIcon(inner, r, CUI_ICON_CIRCLE_ALERT, 16, mine ? pal.outgoingText : pal.danger);
+    } else {
+        addText(inner, x + 5, y + 6, "Aa", CUI_FONT_MEDIUM, 13, fg);
+    }
+    Hit h;
+    h.kind = (ex.transcribe == 3) ? Hit::TranscriptToggle : Hit::Transcribe;
+    h.r = r;
+    h.messageId = m.id;
+    hits.push_back(h);
+}
+
+// The transcription text under the waveform: collapsed to 3 lines
+// until expanded; the pending state shows the partial text with an
+// ellipsis, the error state a short line. Returns the new y.
+float layoutTranscript(std::vector<Cmd> &inner, std::vector<Hit> &hits,
+                       const data::Message &m, const MessageExtras &ex, const Measure &M,
+                       const Palette &pal, float innerMax, float y, float &contentW) {
+    if (ex.transcribe < 2) return y;
+    if (ex.transcribe == 3 && !ex.expanded) return y;
+    const bool mine = m.mine;
+    cui_color textC = mine ? pal.outgoingText : pal.incomingText;
+    cui_color metaC = mine ? pal.outgoingMeta : pal.incomingMeta;
+    std::string body = ex.transcript;
+    cui_color c = textC;
+    if (ex.transcribe == 2) {
+        body = body.empty() ? std::string("Transcribing\xE2\x80\xA6")
+                            : body + "\xE2\x80\xA6";
+        c = metaC;
+    } else if (ex.transcribe == 4) {
+        c = mine ? pal.outgoingText : pal.danger;
+    }
+    float w = std::min(innerMax, 300.0f);
+    std::vector<std::string> lines = hl::wrapText(body, w, [&](const std::string &s) {
+        return M.width(s, CUI_FONT_BODY, 13);
+    });
+    y += 2;
+    addRect(inner, cui_rect{0, y, 2, lines.size() * 18.0f}, CUI_CORNERS(1),
+            mine ? withAlpha(pal.outgoingText, 0.5f) : withAlpha(pal.accent, 0.6f));
+    for (size_t i = 0; i < lines.size(); i++) {
+        addText(inner, 8, y + i * 18.0f, lines[i], CUI_FONT_BODY, 13, c);
+        contentW = std::max(contentW, 8 + M.width(lines[i], CUI_FONT_BODY, 13));
+    }
+    if (ex.transcribe == 3) {
+        Hit h;
+        h.kind = Hit::TranscriptToggle;
+        h.r = cui_rect{0, y, w, lines.size() * 18.0f};
+        h.messageId = m.id;
+        hits.push_back(h);
+    }
+    return y + lines.size() * 18.0f + 6;
+}
+
 RowLayout layoutRow(const LayoutInput &in) {
     RowLayout out;
     const Palette &pal = in.pal;
@@ -671,6 +749,9 @@ RowLayout layoutRow(const LayoutInput &in) {
     std::vector<Hit> innerHits;
     float y = kBubblePadY;
     float contentW = 0;  // widest inner element
+    // Batch 10: translation / transcription supplied by main.cpp.
+    MessageExtras ex;
+    if (in.state && in.state->messageExtras) ex = in.state->messageExtras(m);
 
     // Forwarded header.
     if (!first.forwardedFrom.empty()) {
@@ -751,6 +832,7 @@ RowLayout layoutRow(const LayoutInput &in) {
                 bodyText = it->media.caption;
                 break;
             }
+        if (ex.replaceText && !bodyText.empty()) bodyText = ex.text;
         if (isVisualMedia(m)) {
             float aw = std::min(hl::kAlbumWidth, innerMax);
             float gridH = 0;
@@ -764,6 +846,10 @@ RowLayout layoutRow(const LayoutInput &in) {
                 if (m.media.kind == "sticker") {
                     aw = std::min(180.0f, innerMax);
                     gridH = aw;
+                } else if (m.media.kind == "videoNote") {
+                    // Batch 10: round videos are circles (200 px).
+                    aw = std::min(200.0f, innerMax);
+                    gridH = aw;
                 } else {
                     gridH = std::clamp(aw * ar, 120.0f, 360.0f);
                 }
@@ -775,17 +861,19 @@ RowLayout layoutRow(const LayoutInput &in) {
                 cui_texture tex = 0;
                 if (in.state && in.state->mediaThumbnailFor)
                     tex = in.state->mediaThumbnailFor(in.ui, *it);
+                const bool isRound = it->media.kind == "videoNote";
+                const cui_corners cr = isRound ? CUI_CORNERS(r.w * 0.5f) : CUI_CORNERS(8);
                 if (tex && it->media.kind == "sticker") {
                     addImage(inner, r, tex, CUI_CORNERS(0));
                 } else if (tex) {
-                    addImage(inner, r, tex, CUI_CORNERS(8));
+                    addImage(inner, r, tex, cr);
                 } else if (it->media.kind == "sticker" && !it->media.stickerEmoji.empty()) {
                     // Not downloaded / decodable yet: the sticker's emoji.
                     addText(inner, r.x + r.w * 0.5f - 18, r.y + r.h * 0.5f - 20,
                             it->media.stickerEmoji, CUI_FONT_BODY, 32,
                             pal.text);
                 } else {
-                    addRect(inner, r, CUI_CORNERS(8),
+                    addRect(inner, r, cr,
                             mine ? withAlpha(pal.outgoingText, 0.15f) : pal.field);
                     addIcon(inner, r, CUI_ICON_DOWNLOAD, 22,
                             mine ? pal.outgoingText : pal.muted);
@@ -800,9 +888,11 @@ RowLayout layoutRow(const LayoutInput &in) {
                                           ? std::string("GIF")
                                           : fmtDuration(it->media.duration);
                     float dw = M.width(dur, CUI_FONT_MEDIUM, 11) + 10;
-                    addRect(inner, cui_rect{r.x + 6, r.y + 6, dw, 18},
+                    float bx = isRound ? r.x + r.w * 0.5f - dw * 0.5f : r.x + 6;
+                    float byy = isRound ? r.y + r.h - 28 : r.y + 6;
+                    addRect(inner, cui_rect{bx, byy, dw, 18},
                             CUI_CORNERS(9), CUI_RGBA(0x00000078));
-                    addText(inner, r.x + 11, r.y + 8, dur, CUI_FONT_MEDIUM, 11,
+                    addText(inner, bx + 5, byy + 2, dur, CUI_FONT_MEDIUM, 11,
                             rgb(0xFFFFFF));
                 }
                 Hit h;
@@ -813,6 +903,12 @@ RowLayout layoutRow(const LayoutInput &in) {
             }
             contentW = std::max(contentW, aw);
             y += gridH + 6;
+            // Batch 10: a round video's Transcribe button + text.
+            if (!album && m.media.kind == "videoNote" && ex.transcribe != 0) {
+                layoutTranscribeButton(inner, innerHits, m, ex, M, pal, 0, y);
+                y += 34;
+                y = layoutTranscript(inner, innerHits, m, ex, M, pal, innerMax, y, contentW);
+            }
             mediaOnly = bodyText.empty();
         } else if (m.media.kind == "voice") {
             // Play button, waveform, duration.
@@ -829,7 +925,8 @@ RowLayout layoutRow(const LayoutInput &in) {
             innerHits.push_back(h);
             std::string dur = fmtDuration(m.media.duration);
             float durW = M.width(dur, CUI_FONT_BODY, 12);
-            float wx = 46, ww = bw - 46 - durW - 10;
+            const float trW = ex.transcribe != 0 ? 34 : 0;  // batch 10
+            float wx = 46, ww = bw - 46 - durW - 10 - trW;
             int bars = std::max(8, (int)(ww / 4));
             std::vector<float> wf = hl::waveformBars(m.media.waveform, bars);
             cui_color barC = mine ? withAlpha(pal.outgoingText, 0.85f) : pal.accent;
@@ -839,8 +936,11 @@ RowLayout layoutRow(const LayoutInput &in) {
                         CUI_CORNERS(1), barC);
             }
             addText(inner, wx + ww + 10, cy - 8, dur, CUI_FONT_BODY, 12, metaC);
+            if (ex.transcribe != 0)
+                layoutTranscribeButton(inner, innerHits, m, ex, M, pal, bw - 28, cy - 14);
             contentW = std::max(contentW, bw);
             y += 42;
+            y = layoutTranscript(inner, innerHits, m, ex, M, pal, innerMax, y, contentW);
             mediaOnly = bodyText.empty();
         } else {
             // Document / audio: icon tile, name, size.
@@ -879,7 +979,7 @@ RowLayout layoutRow(const LayoutInput &in) {
         y = layoutChecklist(in, m, M, pal, innerMax, y, inner, innerHits, contentW);
         mediaOnly = true;
     } else {
-        bodyText = m.text;
+        bodyText = ex.replaceText ? ex.text : m.text;
     }
 
     // Text body + time/ticks.
@@ -1188,6 +1288,17 @@ RowLayout layoutRow(const LayoutInput &in) {
                 float lw = M.width(label, CUI_FONT_MEDIUM, 13);
                 addText(out.cmds, br.x + (cw - lw) * 0.5f, ky + 8, label,
                         CUI_FONT_MEDIUM, 13, live ? pal.accent : pal.muted);
+                // Batch 10: the button's kind in its corner (link /
+                // inline switch / mini app), as Telegram marks them.
+                const std::string &bt = rowBtns[c].type;
+                const char *corner = (bt == "url" || bt == "loginUrl" || bt == "webApp")
+                                         ? CUI_ICON_ARROW_UP_RIGHT
+                                     : bt == "switchInline" ? CUI_ICON_SHARE_2
+                                     : bt == "copyText"     ? CUI_ICON_COPY
+                                                            : nullptr;
+                if (corner)
+                    addIcon(out.cmds, cui_rect{br.x + cw - 16, br.y + 2, 14, 14}, corner, 10,
+                            live ? pal.accent : pal.muted);
                 if (live) {
                     Hit h;
                     h.kind = Hit::Keyboard;
@@ -1454,7 +1565,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
     base.views = &views;
     base.width = contentW;
     base.group = chat.kind == "Group";
-    base.connected = state.connected;
+    base.connected = state.connected || state.keyboardsEnabled;
     base.session = &session;
     base.state = &state;
     base.ui = ui;
@@ -1678,6 +1789,10 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                         break;
                     }
                     case Hit::Retry: action.retryMessageId = h.messageId; break;
+                    case Hit::Transcribe: action.transcribeMessageId = h.messageId; break;
+                    case Hit::TranscriptToggle:
+                        action.transcriptToggleMessageId = h.messageId;
+                        break;
                     case Hit::Link:
                         if (richtext::isOpenableUrl(h.emoji)) action.openUrl = h.emoji;
                         break;

@@ -119,7 +119,7 @@ void testKinds() {
 // --- result parsing ---------------------------------------------------------
 
 void testParseResults() {
-    // Article: needs url + title.
+    // Article: needs a title.
     Json art = obj("inlineQueryResultArticle");
     art.set("id", Json::makeStr("a1"));
     art.set("url", Json::makeStr("https://example.com/x"));
@@ -130,10 +130,15 @@ void testParseResults() {
     CHECK(r.kind == ResultKind::Article);
     CHECK(r.title == "Example");
     CHECK(r.url == "https://example.com/x");
+    // The url is optional (td_api.tl: "if it exists"); the title is not.
     Json artNoUrl = obj("inlineQueryResultArticle");
     artNoUrl.set("id", Json::makeStr("a2"));
     artNoUrl.set("title", Json::makeStr("No url"));
-    CHECK(!telim::inline_bots::parseInlineResult(artNoUrl).valid);
+    CHECK(telim::inline_bots::parseInlineResult(artNoUrl).valid);
+    Json artNoTitle = obj("inlineQueryResultArticle");
+    artNoTitle.set("id", Json::makeStr("a3"));
+    artNoTitle.set("url", Json::makeStr("https://example.com/y"));
+    CHECK(!telim::inline_bots::parseInlineResult(artNoTitle).valid);
     // Unknown type dropped.
     Json unk = obj("inlineQueryResultMystery");
     unk.set("id", Json::makeStr("u1"));

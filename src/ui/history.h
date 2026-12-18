@@ -121,6 +121,20 @@ const data::Message *findMessageInWindow(const data::Chat &chat,
 // when the chat changes and saved back on every change, so a draft
 // survives leaving the chat (history.md §2.3 field states; drafts in
 // model.h: the 7-way DraftKey space — the composer uses Local here).
+// Batch 10: what main.cpp adds to one bubble (translation, voice /
+// video-note transcription). Filled by HistoryState::messageExtras;
+// the history view never calls TDLib for these itself.
+struct MessageExtras {
+    // Translation: draw `text` instead of the message text / caption.
+    bool replaceText = false;
+    std::string text;
+    // Transcription: 0 = none (no button), 1 = button only, 2 = pending
+    // (partial text, spinner label), 3 = text, 4 = error.
+    int transcribe = 0;
+    std::string transcript;  // text / partial text / error line
+    bool expanded = false;   // long transcripts start collapsed
+};
+
 struct HistoryState {
     char draftBuf[4097] = "";  // TDLib messageLength default limit 4096
     int64_t draftChatId = 0;   // chat the buffer currently holds
@@ -174,6 +188,24 @@ struct HistoryState {
     // Batch 8: a custom emoji's texture (0 = not ready: the alt text is
     // drawn). Wired by main.cpp to the sticker cache.
     std::function<cui_texture(cui_ctx *ui, int64_t customEmojiId)> customEmojiTexture;
+    // ---- batch 10: translation / transcription / bots
+    // Bot keyboard buttons are pressable (live, or a mock bot chat).
+    bool keyboardsEnabled = false;
+    // Per-message extras (nullptr = none); see MessageExtras.
+    std::function<MessageExtras(const data::Message &m)> messageExtras;
+    // Bot commands offered by the "/" popup (from botInfo.commands /
+    // getCommands). Empty = no command suggestions.
+    std::vector<chathelpers::BotCommand> botCommands;
+    // Drawn right above the composer (inline results, sponsored card).
+    std::function<void(cui_ctx *ui)> aboveComposer;
+    // Drawn first in the composer row (the bot menu button).
+    std::function<void(cui_ctx *ui)> composerLeading;
+    // Returns true when it drew a replacement for the composer (the
+    // bot Start button); the composer is then skipped.
+    std::function<bool(cui_ctx *ui)> composerOverride;
+    // Returns true when it drew a replacement for the message list
+    // (the bot info card in an empty bot chat).
+    std::function<bool(cui_ctx *ui)> listOverride;
     // ---- batch 2: virtualised list, jump, selection, typing, drafts
     // The message list is a Telim-owned widget (ui/history_view.cpp):
     // one canvas, rows measured on demand, only visible rows (+400 px
@@ -372,6 +404,9 @@ struct HistoryAction {
     // Pinned bar: open the pinned list / unpin the shown message.
     bool openPinnedList = false;
     int64_t unpinBarMessageId = 0;
+    // ---- batch 10
+    int64_t transcribeMessageId = 0;      // Transcribe button clicked
+    int64_t transcriptToggleMessageId = 0;  // expand / collapse clicked
 };
 
 // Batch 3: the composer rights of a chat (composer::Rights) from the

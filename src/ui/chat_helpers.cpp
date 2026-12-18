@@ -675,10 +675,15 @@ KeyboardAction drawKeyboardRows(cui_ctx *ui, const InlineKeyboard &kb,
                                 bool connected) {
     KeyboardAction action;
     if (kb.rows.empty()) return action;
+    // Batch 10: the bot's reply keyboard is a grid of equal-width keys
+    // under the message list, inset like the composer.
     cui_box col{};
     col.dir = CUI_COLUMN;
     col.gap = 6;
     col.width = CUI_FILL;
+    col.pad_left = 16;
+    col.pad_right = 16;
+    col.pad_top = 6;
     cui_column_begin(ui, &col);
     if (!connected)
         cui_muted(ui, "Bot buttons need a connection");
@@ -691,16 +696,21 @@ KeyboardAction drawKeyboardRows(cui_ctx *ui, const InlineKeyboard &kb,
         for (size_t c = 0; c < kb.rows[r].size(); c++) {
             const InlineButton &b = kb.rows[r][c];
             cui_button_opts bo{};
-            bo.variant = CUI_BUTTON_OUTLINE;
+            bo.variant = CUI_BUTTON_SECONDARY;
+            bo.width = CUI_FILL;
             bo.disabled = !connected || b.disabled;
+            if (b.type == "webApp") bo.icon_right = CUI_ICON_EXTERNAL_LINK;
+            else if (b.type == "requestLocation") bo.icon_right = CUI_ICON_MAP_PIN;
+            else if (b.type == "requestPhoneNumber") bo.icon_right = CUI_ICON_PHONE;
             std::string label = b.text.empty() ? "(button)" : b.text;
-            if (cui_button_ex(ui, label.c_str(), &bo)) {
-                if (connected && !b.disabled) {
-                    action.pressed = true;
-                    action.row = (int)r;
-                    action.col = (int)c;
-                    action.button = b;
-                }
+            cui_push_id_int(ui, (int)(r * 64 + c));
+            bool clicked = cui_button_ex(ui, label.c_str(), &bo);
+            cui_pop_id(ui);
+            if (clicked && connected && !b.disabled) {
+                action.pressed = true;
+                action.row = (int)r;
+                action.col = (int)c;
+                action.button = b;
             }
         }
         cui_box_end(ui);

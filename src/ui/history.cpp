@@ -849,7 +849,9 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
 
     // Message list: the Fluid bubble widget (ui/history_view.cpp) —
     // virtualised, anchor-preserving, paged in both directions.
-    drawMessageList(ui, session, *chat, state, action);
+    // Batch 10: an empty bot chat shows the bot's info card instead.
+    if (!(state.listOverride && state.listOverride(ui)))
+        drawMessageList(ui, session, *chat, state, action);
 
     // Bot custom keyboard (replyMarkupShowKeyboard) above the composer,
     // from the newest message in the window that carries one.
@@ -858,13 +860,16 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         if (chathelpers::replyMarkupKind(it->replyMarkupJson) != "keyboard")
             continue;
         chathelpers::KeyboardAction ka =
-            chathelpers::drawReplyKeyboard(ui, *it, state.connected);
+            chathelpers::drawReplyKeyboard(ui, *it, state.connected || state.keyboardsEnabled);
         if (ka.pressed) {
             action.keyboardAction = ka;
             action.keyboardMessageId = it->id;
         }
         break;
     }
+
+    // Batch 10: inline bot results / sponsored card above the composer.
+    if (state.aboveComposer && !state.selection.active()) state.aboveComposer(ui);
 
     // Multi-select toolbar (batch 2): replaces the composer while
     // messages are selected. Copy puts the texts on the clipboard;
@@ -1047,6 +1052,62 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         }
     }
 
+    // Batch 10: bot command popup ("/" in a chat with bot commands),
+    // above the composer; a click puts "/command " in the field, Tab or
+    // Enter on a single match does too (Enter on a full command sends).
+    if (!state.botCommands.empty() && state.draftBuf[0] == '/' &&
+        state.editingMessageId == 0) {
+        chathelpers::AutocompleteResult ac = chathelpers::suggest(
+            state.draftBuf, std::strlen(state.draftBuf), {}, {}, state.botCommands);
+        if (ac.kind == chathelpers::TriggerKind::BotCommand && !ac.matches.empty() &&
+            !(ac.matches.size() == 1 && ac.matches[0].insertText == state.draftBuf)) {
+            const bool dk = telim::fluid_assets::dark_theme(ui);
+            const ::fluid::FluidPalette &cp = ::fluid::fluid_palette(dk);
+            cui_box outer{};
+            outer.width = CUI_FILL;
+            outer.pad_left = 16;
+            outer.pad_right = 16;
+            outer.pad_top = 4;
+            cui_box_begin(ui, &outer);
+            cui_box pop{};
+            pop.dir = CUI_COLUMN;
+            pop.width = CUI_FILL;
+            pop.gap = 0;
+            pop.pad = 4;
+            pop.bg = CUI_RGB(cp.surface);
+            pop.border = 1;
+            pop.border_color = CUI_RGB(cp.line);
+            pop.radius = 12;
+            pop.elevation = CUI_ELEVATION_RAISED;
+            cui_column_begin(ui, &pop);
+            size_t shown = 0;
+            for (const chathelpers::AutocompleteCandidate &cand : ac.matches) {
+                if (++shown > 6) break;
+                std::string cmd = cand.insertText;
+                std::string desc;
+                size_t dash = cand.display.find(" \xE2\x80\x94 ");
+                if (dash != std::string::npos) desc = cand.display.substr(dash + 5);
+                cui_list_item_opts lo{};
+                lo.icon = CUI_ICON_TERMINAL;
+                lo.subtitle = desc.empty() ? nullptr : desc.c_str();
+                cui_push_id(ui, cmd.c_str());
+                bool clicked = cui_list_item_ex(ui, cmd.c_str(), &lo);
+                cui_pop_id(ui);
+                if (clicked || (ac.matches.size() == 1 && cui_key_pressed(ui, CUI_KEY_TAB))) {
+                    std::snprintf(state.draftBuf, sizeof state.draftBuf, "%s ", cmd.c_str());
+                    saveDraftFromState(session, chatId, state);
+                    state.focusComposer = true;
+                    break;
+                }
+            }
+            cui_box_end(ui);
+            cui_box_end(ui);
+        }
+    }
+
+    // Batch 10: the bot Start button replaces the composer.
+    if (state.composerOverride && state.composerOverride(ui)) return action;
+
     // ---- Fluid composer (batch 3) -------------------------------------
     // Layout (DESIGN_SYSTEM "Composer", preview.html .composer): a
     // rounded field on the chat background holding the paperclip, the
@@ -1112,6 +1173,8 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
     crow.pad_top = 6;
     crow.pad_bottom = 14;
     cui_row_begin(ui, &crow);
+    // Batch 10: the bot menu button sits left of the field.
+    if (state.composerLeading && mode != composer::Mode::Disabled) state.composerLeading(ui);
 
     bool submit = false;
     int ev = 0;

@@ -592,6 +592,93 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
     if (cui_select_ex(ui, "main-language", kLanguages, 10, &langIdx,
                       nullptr))
         store.setLanguage(kLanguages[langIdx]);
+    // Batch 10: message translation (translate bar, Translate in the
+    // message menu). Local settings: translate-to language, the bar
+    // switch and the don't-translate list (comma-separated codes).
+    {
+        const auto &langs = api::supportedTranslateLanguages();
+        std::vector<std::string> names;
+        for (const std::string &c : langs) {
+            std::string n = api::translateLanguageName(c);
+            names.push_back(n.empty() ? c : n);
+        }
+        std::vector<const char *> items;
+        for (const std::string &n : names) items.push_back(n.c_str());
+        std::string to = store.get("translate_to", "en");
+        int toIdx = 0;
+        for (size_t i = 0; i < langs.size(); i++)
+            if (langs[i] == to) toIdx = (int)i;
+        bool bar = store.get("translate_bar", "1") != "0";
+        if (toggleRow(ui, "Translate chats", &bar,
+                      "Offer to translate chats in other languages", hl, "main/language")) {
+            store.set("translate_bar", bar ? "1" : "0");
+            store.save();
+        }
+        if (cui_select_ex(ui, "main-translate-to", items.data(), (int)items.size(), &toIdx,
+                          nullptr)) {
+            store.set("translate_to", langs[(size_t)toIdx]);
+            store.save();
+        }
+        note(ui, "Translate to \xE2\x80\x94 the language messages are translated into.");
+        static bool dntOpen = false;
+        std::string skip = store.get("translate_skip", "");
+        std::string skipLabel;
+        for (size_t i = 0, st = 0; i <= skip.size(); i++) {
+            if (i == skip.size() || skip[i] == ',') {
+                std::string code = skip.substr(st, i - st);
+                st = i + 1;
+                if (code.empty()) continue;
+                std::string n = api::translateLanguageName(code);
+                if (!skipLabel.empty()) skipLabel += ", ";
+                skipLabel += n.empty() ? code : n;
+            }
+        }
+        if (navRow(ui, "Do not translate", skipLabel.empty() ? "None" : skipLabel.c_str(), hl,
+                   "main/language"))
+            dntOpen = true;
+        if (dntOpen) {
+            cui_dialog_opts d{};
+            d.width = 360;
+            if (cui_dialog_begin(ui, "Do not translate", &dntOpen, &d)) {
+                cui_scroll_opts so{};
+                so.id = "dnt-langs";
+                so.width = CUI_FILL;
+                so.height = CUI_PX(360);
+                cui_scroll_begin(ui, &so);
+                std::string list = "," + skip + ",";
+                bool changed = false;
+                for (size_t i = 0; i < langs.size(); i++) {
+                    bool on = list.find("," + langs[i] + ",") != std::string::npos;
+                    cui_push_id(ui, langs[i].c_str());
+                    if (cui_checkbox_ex(ui, names[i].c_str(), &on, nullptr)) {
+                        changed = true;
+                        if (on) list += langs[i] + ",";
+                        else {
+                            size_t at = list.find("," + langs[i] + ",");
+                            list.erase(at, langs[i].size() + 1);
+                        }
+                    }
+                    cui_pop_id(ui);
+                }
+                cui_scroll_end(ui);
+                if (changed) {
+                    std::string out;
+                    for (size_t i = 0, st = 0; i <= list.size(); i++) {
+                        if (i == list.size() || list[i] == ',') {
+                            std::string code = list.substr(st, i - st);
+                            st = i + 1;
+                            if (code.empty()) continue;
+                            if (!out.empty()) out += ",";
+                            out += code;
+                        }
+                    }
+                    store.set("translate_skip", out);
+                    store.save();
+                }
+                cui_dialog_end(ui);
+            }
+        }
+    }
     // Wallpaper (Fluid pack v2): the chat-background image. The choice
     // lives in the settings store under "wallpaper" ("" = none) and is
     // synced into FluidState::wallpaper by the settings host (main.cpp

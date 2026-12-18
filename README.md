@@ -81,7 +81,20 @@ an overlay panel and then a single pane on smaller windows.
 - Reactions
 - Send silently, send when online, and scheduled messages
 - Send photos, videos and files, as albums or as documents, with captions
-- Bot inline keyboards, reply keyboards and callback buttons
+- Translate whole chats: a bar offers to translate chats in another
+  language, with Show original, another target language, "Don't
+  translate" and hide; translate single messages from the message menu
+- Transcribe voice messages and round videos to text, with progress,
+  collapsible text and a clear message when transcription is not
+  available to you
+- Bots: a "What can this bot do?" card and a Start button in new bot
+  chats, start links (`t.me/<bot>?start=…`), the bot's menu button,
+  a "/" command list, reply keyboards, inline keyboards with callback
+  answers (toasts and alerts), link buttons that ask before opening,
+  and switch-inline buttons; Mini Apps open in your web browser
+- Inline bots in any chat: type `@bot query` to browse results, load
+  more, and send one
+- Ads in channels are labelled, with About, Hide and Report
 - Pinned-message bar that cycles through every pin, and a list of all
   pinned messages with unpin and unpin all
 - Polls and quizzes: vote, retract, see results and voters, stop your
@@ -160,6 +173,8 @@ an overlay panel and then a single pane on smaller windows.
   and chat types), reorder them, add recommended folders and share a
   folder with an invite link
 - Notification sounds, settings search
+- Translation: the language to translate into, the translate bar switch,
+  and languages never to translate
 - Appearance: System, Light or Dark theme, text size, compact density,
   reduced motion, chat backgrounds (your Telegram backgrounds, a colour
   or a gradient) and resizable, remembered column widths

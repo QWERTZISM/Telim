@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Notifications batch 9](#notifications-batch-9--notifications-and-settings-fill-in-19-dec-2026)
-  — the latest tranche; batches 8 to 1 follow it
+- [Translate + bots batch 10](#translate--bots-batch-10--translation-transcription-sponsored-messages-bots-19-dec-2026)
+  — the latest tranche; batches 9 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -54,6 +54,177 @@ specific screen at startup for screenshots, e.g.
 `TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Translate + bots batch 10 — translation, transcription, sponsored messages, bots (19 Dec 2026)
+
+Branch `feature/translate-bots`, cut from `main` at `1ddb8dd` (after
+PR #15). Implements roadmap batch 10 (gap report §5 batch 10 and §3.17
+inline bots / bots). TDLib names were checked against `td_api.tl`;
+tdesktop was read as behaviour reference only (translate bar,
+transcribe button, sponsored messages, bot start / about / menu button,
+inline results); no code copied.
+
+**Layout:** `src/ui/msg_extras.{h,cpp}` (namespace `telim::msgx`) holds
+translation, transcription and sponsored messages; `src/ui/bots.{h,cpp}`
+(namespace `telim::bots`) holds the bot pieces. Both follow the usual
+split: pure helpers, request builders and a frame router that are unit
+tested, draw functions that return actions, and main.cpp sends the
+requests through a `Sender` (mock mode sends nothing). The history view
+gained hooks instead of knowing about either module:
+`HistoryState::messageExtras` (translated text, transcription state per
+bubble), `aboveComposer` (sponsored card, inline results),
+`composerLeading` (bot menu button), `composerOverride` (Start button),
+`listOverride` (bot info card), `botCommands` (the "/" popup) and
+`keyboardsEnabled` (bot buttons pressable in the mock bot chat);
+`HistoryAction` reports `transcribeMessageId` /
+`transcriptToggleMessageId`.
+
+**Translation:** TDLib reports no message language, so the chat
+language is guessed locally (`detectLanguage`: script first — Persian
+vs Arabic by the Persian-only letters, Ukrainian vs Russian by its
+letters, CJK, Hebrew, Greek, Thai, Devanagari, Georgian, Armenian —
+then common words and accents for English / Spanish / German / French /
+Italian / Portuguese; "" when unsure) over the 20 newest incoming texts.
+The bar shows only when the server marks the chat `is_translatable`
+(from `chat`, `updateNewChat`, `updateChatIsTranslatable`), the bar
+setting is on, and the guessed language is known, differs from the
+target and is not in the don't-translate list. Translate requests
+`translateMessageText` (tone "") for the 40 newest incoming messages
+with text in another language, then for new ones as they arrive; the
+bubbles draw the result (captions too) and fall back to the original
+while pending or after an error. The bar's menu: Choose another
+language (a picker; per-chat target), Don't translate <language>
+(saved to the list), Hide (`toggleChatIsTranslatable` false). Settings
+(main screen, next to the interface language): Translate chats switch,
+Translate to language, Do not translate (checkbox list); stored locally
+as `translate_bar`, `translate_to`, `translate_skip`. The existing
+message-menu Translate box now opens on the user's language and shares
+the don't-translate list.
+
+**Transcription:** voice messages get an "Aa" button right of the
+waveform, round videos one under the circle (round videos now draw as
+200 px circles with the duration at the bottom). A click sends
+`recognizeSpeech`; the state comes from `speech_recognition_result` in
+`updateMessageContent`, `updateNewMessage` and history pages:
+Pending (partial text + "…"), Text (shown under the media; the button
+and a click on the text collapse / expand it, the state survives later
+updates) or Error (red line). An error answer to `recognizeSpeech`
+(e.g. `PREMIUM_ACCOUNT_REQUIRED`) shows "Transcription needs Telegram
+Premium (this week's free tries are used up)".
+`updateSpeechRecognitionTrial` is kept; when the free tries are used up
+and the message is longer than the trial limit, the error is shown
+without a request.
+
+**Sponsored messages:** `getChatSponsoredMessages` once per channel per
+session. The first one draws as an incoming-style card above the
+composer (after the newest post) with an "Ad" / "Recommended" pill, the
+title, text and the button; it is marked viewed once with
+`viewMessages` (the documented way for sponsored messages — this TDLib
+has no `viewSponsoredMessage`). The button sends
+`clickChatSponsoredMessage` and opens the sponsor link after a
+confirm. The ⋯ menu: About this ad (advertiser info + additional info),
+Hide (this session only; hiding ads for good is a Premium feature the
+server decides), Report (`reportChatSponsoredMessage`: the server's
+option list, then Ok / ads hidden / Premium required).
+
+**Bots:** a bot chat asks `getUserFullInfo` once and reads `bot_info`
+(description, short description, commands, menu button);
+`updateUserFullInfo` refreshes it. An empty bot chat shows the "What
+can this bot do?" card instead of the list and a Start button instead
+of the composer; Start sends `sendBotStartMessage` with the pending
+start parameter. Start links (`t.me/<bot>?start=…`,
+`telegram.me`, `tg://resolve?domain=…&start=…`) clicked in messages
+open the bot chat (known bot: directly; otherwise `searchPublicChat`)
+and show Start, which sends the parameter once. The menu button left of
+the field: a web-app button (`botMenuButton` with a url) opens an "Open
+Mini App?" confirm that says the app opens in the browser without
+Telegram features (no web view); a bot with commands and no web app
+shows Menu, which types "/". Typing "/" in a bot chat shows the command
+list above the composer (click or Tab inserts "/command "). Reply
+keyboards are a grid of equal-width keys under the list (web-app /
+location / phone keys marked); inline keyboard buttons show their kind
+in the corner (link, switch-inline, copy). Callback buttons send
+`getCallbackQueryAnswer`; the answer is a toast, an alert dialog
+(`show_alert`) or a url confirm; no answer in time is a "The bot didn't
+respond" toast. Url / web-app buttons confirm before opening (they used
+to copy the link). Switch-inline puts "@bot query" into the composer.
+
+**Inline mode:** "@username " followed by a query in any chat opens the
+results panel above the composer: the username is resolved once with
+`searchPublicChat` (not a user: "No bot with this username supports
+inline mode"), then `getInlineQueryResults` after the 400 ms debounce,
+one request per query, cached per query; Load more requests
+`next_offset` and appends; Esc / ✕ closes the panel for that draft; a
+click sends `sendInlineQueryResultMessage` and clears the draft. Errors
+only clear the loading state. The panel's switch button
+(`inlineQueryResultsButton`) only says to open the bot's chat.
+
+**Fixes on the way:** inline article results without a url were dropped
+(the url is optional in `td_api.tl`); `test_inline_bots` now expects
+them kept and a title required. The old `TELIM_DEBUG_TRANSLATE=1`
+(translate box on Alice's message) only fires for `1` now.
+
+**Tests:** `tests/test_translate_bots.cpp` (CTest `translate_bots`, 228
+checks): language guesses for 14 scripts / languages and the unsure
+cases (short, digits, emoji, invalid UTF-8, ties), chat language from
+incoming messages, list encoding; translate requests; bar rules
+(unknown flag, same language, don't-translate, bar switch,
+`updateChatIsTranslatable`, `updateNewChat`, Show original stays,
+per-chat target); the live translate flow (which messages are
+requested, answers and errors by @extra, show original, another
+language, a failing sender) and mock results; speech results, the full
+transcription flow (pending → partial → text, collapse / expand kept
+across updates, round video from `updateNewMessage`, history pages,
+error answer, trial) and mock; sponsored requests, parsing (text and
+photo ads), view-once, hide, error answer, the report flow and mock;
+start links (t.me / telegram.me / tg://resolve, encodings, invalid
+usernames, invite links); bot requests, `bot_info` parsing,
+`updateUserFullInfo`, the "/" suggestions; Start (empty chat, start
+parameter, known / unknown bot, unknown username) and the mock echo
+with keyboards; callback answers (toast, alert, url, empty, error,
+mock); inline mode (resolve once, debounce, one request per query,
+cache, paging with appended results, errors, a non-bot username, Esc
+for this draft, mock paging). ctest 53/53.
+
+**Dev overrides (mock):** `TELIM_DEBUG_TRANSLATE=bar|on|message` (the
+Spanish mock channel with the bar / translated / the message Translate
+box), `TELIM_DEBUG_TRANSCRIBE=pending|done|error` (Mia's voice message
+and round video), `TELIM_DEBUG_SPONSORED=1` (the channel's ad),
+`TELIM_DEBUG_BOT=start|menu|commands|keyboard|alert|inline` (the mock
+bot: info card + Start, web-app menu confirm, "/" popup, reply keyboard,
+callback alert, and "@telimhelperbot cats" in Alice's chat). Mock data:
+a Spanish channel marked translatable with four posts and an ad, a bot
+with a description, five commands and a web-app menu button, and a
+chat with a voice message and a round video.
+
+**Screenshots:** `shots/batch10/` in the build tree (light 1440x900:
+translate-bar, translate-on, translate-message, transcribe-pending,
+transcribe-done, transcribe-error, sponsored, bot-start, bot-menu,
+bot-commands, bot-keyboard, bot-alert, bot-inline, settings-translate;
+dark: bot-keyboard-dark).
+
+**Limits:** every live path is untested against Telegram (request-shape
+tests and mock mode only): `translateMessageText`,
+`toggleChatIsTranslatable`, `recognizeSpeech` and its updates,
+`getChatSponsoredMessages` / `viewMessages` / `clickChatSponsoredMessage`
+/ `reportChatSponsoredMessage`, `getUserFullInfo` bot info,
+`sendBotStartMessage`, `getCallbackQueryAnswer`, `searchPublicChat` +
+`getInlineQueryResults` + `sendInlineQueryResultMessage`. The chat
+language is a local guess (TDLib gives none), so the bar can be missing
+for languages the guesser does not know (it covers the scripts above
+and six Latin-script languages) or for short chats. Translation covers
+the 40 newest incoming messages and new ones, not older pages scrolled
+into later. Sponsored messages show only the first ad, above the
+composer rather than inside the list, without the sponsor photo or
+media, and Hide lasts for the session. Inline results are a list
+(titles, descriptions, a type icon): no thumbnails, no photo / GIF grid,
+no location sharing for location-based bots, and the switch-to-PM
+button does not open the bot. Web apps / Mini Apps open in the browser
+without the Telegram bridge. `callbackWithPassword`, request-* keyboard
+buttons (phone, location, users, chats, polls) and games are not
+handled. The "/" popup lists the private bot's commands only (no group
+bot commands via `getCommands`). Rating a transcription
+(`rateSpeechRecognition`) is not offered.
 
 ## Notifications batch 9 — notifications and settings fill-in (19 Dec 2026)
 
