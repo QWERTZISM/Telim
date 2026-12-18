@@ -7,12 +7,18 @@
 #include <cctype>
 #include <cstring>
 #include <cstdio>
+#include <ctime>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <cui/cui_app.h>
 
 #include "api/managers.h"
 #include "data/profile.h"
+#include "media/notify_sound.h"
 #include "media/ocr.h"
+#include "platform/notify_center.h"
 #include "ui/boxes_b.h"
 #include "ui/wallet.h"
 
@@ -110,6 +116,41 @@ std::vector<SettingsEntry> buildSettingsIndex() {
     return {
         {"main/edit-profile", "Edit profile", "name bio username photo",
          "main", "Settings › Edit profile"},
+        // Batch 9: settings fill-in.
+        {"main/appearance", "Appearance",
+         "theme system light dark night font text size scale background",
+         "appearance", "Settings › Appearance"},
+        {"appearance/theme", "Theme: System, Light or Dark",
+         "system theme follow dark light auto", "appearance",
+         "Settings › Appearance › Theme"},
+        {"appearance/font-scale", "Text size", "font scale bigger smaller",
+         "appearance", "Settings › Appearance › Text size"},
+        {"appearance/background", "Chat background",
+         "wallpaper colour color gradient solid", "appearance",
+         "Settings › Appearance › Chat background"},
+        {"notifications/dnd", "Do not disturb",
+         "mute all pause snooze quiet hours", "notifications",
+         "Settings › Notifications › Do not disturb"},
+        {"notifications/exceptions", "Notification exceptions",
+         "per chat mute muted chats overrides", "notify-exceptions",
+         "Settings › Notifications › Exceptions"},
+        {"notifications/test", "Send a test notification",
+         "desktop popup try sound", "notifications",
+         "Settings › Notifications"},
+        {"data/storage-usage", "Storage usage",
+         "cache clear disk space size optimize", "localstorage",
+         "Settings › Advanced › Storage usage"},
+        {"data/auto-download-presets", "Automatic media download",
+         "auto download wifi mobile roaming photos videos files",
+         "autodl", "Settings › Advanced › Auto-download"},
+        {"data/proxy", "Proxy", "mtproto socks5 socks connection server",
+         "proxy", "Settings › Advanced › Proxy"},
+        {"folders/edit", "Edit chat folder",
+         "folder include exclude chats invite link share", "folders",
+         "Settings › Chat Folders"},
+        {"folders/recommended", "Recommended folders",
+         "suggested unread personal", "folders",
+         "Settings › Chat Folders › Recommended"},
         {"main/devices", "Devices", "calls devices audio microphone camera",
          "main", "Settings › Devices"},
         {"main/notifications", "Notifications", "alerts sound badge",
@@ -361,6 +402,11 @@ const char *screenId(Screen s) {
         case Screen::Premium: return "premium";
         case Screen::PowerSaving: return "powersaving";
         case Screen::News: return "news";
+        case Screen::Appearance: return "appearance";
+        case Screen::AutoDownload: return "autodl";
+        case Screen::Proxy: return "proxy";
+        case Screen::FolderEdit: return "folder-edit";
+        case Screen::NotifyExceptions: return "notify-exceptions";
     }
     return "main";
 }
@@ -393,6 +439,11 @@ const char *screenTitle(Screen s) {
         case Screen::Premium: return "Telegram Premium";
         case Screen::PowerSaving: return "Power saving";
         case Screen::News: return "News interests";
+        case Screen::Appearance: return "Appearance";
+        case Screen::AutoDownload: return "Automatic media download";
+        case Screen::Proxy: return "Proxy";
+        case Screen::FolderEdit: return "Edit folder";
+        case Screen::NotifyExceptions: return "Exceptions";
     }
     return "Settings";
 }
@@ -411,7 +462,13 @@ Screen screenFromId(const std::string &id) {
     if (id == "blocked") return Screen::Blocked;
     if (id == "websites") return Screen::Websites;
     if (id == "datastorage" || id == "advanced") return Screen::DataStorage;
-    if (id == "localstorage") return Screen::LocalStorage;
+    if (id == "localstorage" || id == "storage") return Screen::LocalStorage;
+    if (id == "appearance") return Screen::Appearance;
+    if (id == "autodl" || id == "auto-download") return Screen::AutoDownload;
+    if (id == "proxy") return Screen::Proxy;
+    if (id == "folder-edit") return Screen::FolderEdit;
+    if (id == "notify-exceptions" || id == "exceptions")
+        return Screen::NotifyExceptions;
     if (id == "folders") return Screen::Folders;
     if (id == "calls" || id == "devices") return Screen::Calls;
     if (id == "business") return Screen::Business;
@@ -522,6 +579,9 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
 
     cui_separator(ui);
     sectionTitle(ui, "Appearance");
+    if (navRow(ui, "Appearance", "Theme, text size, chat background", hl,
+               "main/appearance"))
+        openScreen(st, Screen::Appearance);
     int scaleIdx = scaleToIndex(store.interfaceScale());
     if (cui_select_ex(ui, "main-scale", kScaleItems, 7, &scaleIdx, nullptr))
         store.setInterfaceScale(indexToScale(scaleIdx));
@@ -547,13 +607,17 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
     for (int i = 0; i < 5; i++)
         if (curWallpaper == kWallpaperValues[i]) wallpaperIdx = i;
     if (cui_select_ex(ui, "main-wallpaper", kWallpaperItems, 5,
-                      &wallpaperIdx, nullptr))
+                      &wallpaperIdx, nullptr)) {
         store.set("wallpaper", kWallpaperValues[wallpaperIdx]);
+        store.setChatBackground("");  // batch 9: one background at a time
+    }
     note(ui, "Wallpaper — chat background image.");
     bool dark = store.dark();
     if (toggleRow(ui, "Dark theme", &dark, "Use the dark colour scheme", hl,
-                  "chat/themes"))
+                  "chat/themes")) {
         store.setDark(dark);
+        store.setThemeMode(dark ? 2 : 1);
+    }
     bool compact = store.compactDensity();
     if (toggleRow(ui, "Compact density", &compact,
                   "Smaller rows in the chat list", hl, "main/compact"))
@@ -690,9 +754,14 @@ void drawChat(cui_ctx *ui, SettingsUiState &st, Session &session,
               const std::string &hl) {
     (void)session;
     sectionTitle(ui, "Appearance");
+    if (navRow(ui, "Appearance", "System / Light / Dark, text size", hl,
+               "chat/appearance"))
+        openScreen(st, Screen::Appearance);
     bool dark = store.dark();
-    if (toggleRow(ui, "Dark theme", &dark, nullptr, hl, "chat/themes"))
+    if (toggleRow(ui, "Dark theme", &dark, nullptr, hl, "chat/themes")) {
         store.setDark(dark);
+        store.setThemeMode(dark ? 2 : 1);
+    }
     bool autoNight = store.experimental("auto-night-mode");
     if (toggleRow(ui, "Auto-Night Mode", &autoNight,
                   "Switch to the dark theme automatically at night", hl,
@@ -704,7 +773,7 @@ void drawChat(cui_ctx *ui, SettingsUiState &st, Session &session,
         store.setCompactDensity(compact);
     if (navRow(ui, "Chat background", "Wallpaper and colour", hl,
                "chat/background"))
-        note(ui, "Chat backgrounds are a P2 track (theme engine).");
+        openScreen(st, Screen::Appearance);
 
     cui_separator(ui);
     sectionTitle(ui, "Messages");
@@ -866,6 +935,14 @@ void drawNotifications(cui_ctx *ui, SettingsUiState &st, Session &session,
                        ApiWrap &api, Store &store, bool mock,
                        const std::string &hl) {
     (void)session;
+    {
+        int64_t now = (int64_t)std::time(nullptr);
+        struct tm lt {};
+        time_t tt = (time_t)now;
+        localtime_r(&tt, &lt);
+        settingsx::drawDnd(ui, st.extra, store, now, (int64_t)lt.tm_gmtoff);
+    }
+    cui_separator(ui);
     sectionTitle(ui, "Notifications");
     bool desktop = store.desktopNotifications();
     if (toggleRow(ui, "Show notifications", &desktop, nullptr, hl,
@@ -893,6 +970,26 @@ void drawNotifications(cui_ctx *ui, SettingsUiState &st, Session &session,
     if (toggleRow(ui, "Show the message text in notifications", &msgText,
                   nullptr, hl, "notifications/message-text"))
         store.setShowMessageText(msgText);
+    {
+        cui_box rb{};
+        rb.dir = CUI_ROW;
+        rb.gap = 8;
+        cui_row_begin(ui, &rb);
+        cui_button_opts bo{};
+        if (cui_button_ex(ui, "Play test sound", &bo))
+            st.extra.testSoundRequested = true;
+        if (cui_button_ex(ui, "Send a test notification", &bo))
+            st.extra.testNotifyRequested = true;
+        cui_box_end(ui);
+        if (!st.extra.notifyStatus.empty())
+            note(ui, st.extra.notifyStatus.c_str());
+    }
+
+    cui_separator(ui);
+    settingsx::drawScopes(ui, st.extra, st.center, api, mock);
+    if (navRow(ui, "Exceptions", "Chats with their own settings", hl,
+               "notifications/exceptions"))
+        openScreen(st, Screen::NotifyExceptions);
 
     cui_separator(ui);
     sectionTitle(ui, "Notification types");
@@ -988,9 +1085,6 @@ void drawNotificationsType(cui_ctx *ui, SettingsUiState &st, Session &session,
     (void)session;
     (void)store;
     cui_heading(ui, kNotifTypes[st.notifType], 2);
-    const char *scopeType = "notificationSettingsScopePrivateChats";
-    if (st.notifType == 1) scopeType = "notificationSettingsScopeGroupChats";
-    if (st.notifType == 2) scopeType = "notificationSettingsScopeChannelChats";
     // Reactions are covered by setReactionNotificationSettings, not by a
     // scope — the per-type screen shows the radio instead.
     if (st.notifType == 3) {
@@ -998,44 +1092,45 @@ void drawNotificationsType(cui_ctx *ui, SettingsUiState &st, Session &session,
                  "screen (All / Contacts / Nobody).");
         return;
     }
-    const Json &s = api.liveInfo().scopeNotificationSettings;
-    bool enabled = true;
-    if (s.isObject()) {
-        const Json *v = s.find("use_default_sound");
-        (void)v;
-    }
-    if (toggleRow(ui, "Enable notifications", &enabled, nullptr, hl,
-                  "notifications-type/enable") &&
-        !mock) {
-        Json scope = Json::makeObj();
-        scope.set("@type", Json::makeStr(scopeType));
-        Json ns = Json::makeObj();
-        ns.set("@type", Json::makeStr("scopeNotificationSettings"));
-        ns.set("use_default_mute_for", Json::makeBool(!enabled));
-        ns.set("mute_for", Json::makeInt(0));
-        ns.set("use_default_sound", Json::makeBool(true));
-        ns.set("sound_id", Json::makeInt(0));
-        ns.set("use_default_show_preview", Json::makeBool(true));
-        ns.set("show_preview", Json::makeBool(true));
-        ns.set("use_default_disable_pinned_message_notifications",
-               Json::makeBool(true));
-        ns.set("disable_pinned_message_notifications", Json::makeBool(false));
-        ns.set("use_default_disable_mention_notifications",
-               Json::makeBool(true));
-        ns.set("disable_mention_notifications", Json::makeBool(false));
-        (void)api.settings().setScopeNotificationSettings(scope, ns);
+    // Batch 9: the scope's real state lives in the notification centre
+    // (getScopeNotificationSettings + updateScopeNotificationSettings).
+    notify::ScopeNotify sc =
+        st.center ? st.center->scopes[st.notifType] : notify::ScopeNotify{};
+    bool enabled = sc.muteUntil == 0;
+    bool preview = sc.showPreview;
+    bool mentions = !sc.disableMentions;
+    bool changed = toggleRow(ui, "Enable notifications", &enabled, nullptr,
+                             hl, "notifications-type/enable");
+    changed |= toggleRow(ui, "Message preview", &preview, nullptr, hl,
+                         "notifications-type/preview");
+    changed |= toggleRow(ui, "Notify about mentions in muted chats",
+                         &mentions, nullptr, hl,
+                         "notifications-type/mentions");
+    if (changed) {
+        if (st.center) {
+            notify::ScopeNotify &dst = st.center->scopes[st.notifType];
+            dst.known = true;
+            dst.muteUntil = enabled ? 0 : INT64_MAX;
+            dst.showPreview = preview;
+            dst.disableMentions = !mentions;
+        }
+        if (!mock)
+            settingsx::track(st.extra, api,
+                             notify::setScopeRequest(
+                                 (notify::Scope)st.notifType,
+                                 enabled ? 0 : -1, preview, sc.soundId,
+                                 !mentions),
+                             settingsx::kOpScopeNotify, st.notifType);
     }
     // Notification tone opens the ringtones box (Boxes B tranche).
-    // The old disabled row claimed ringtones have no TDLib API — that
-    // was wrong: getSavedNotificationSounds etc. exist
-    // (td_api.tl:15393-15404).
     if (navRow(ui, "Notification tone", "Choose sound", hl,
                "notifications/ringtones"))
         st.ringtonesRequested = true;
-    note(ui, "Notification exceptions (per-chat overrides) are a P2 "
-             "track: getChatNotificationSettingsExceptions is not wired "
-             "into LiveInfo yet.");
-    (void)mock;
+    if (navRow(ui, "Exceptions", "Chats with their own settings", hl,
+               "notifications/exceptions")) {
+        st.extra.exceptionsScope = st.notifType;
+        openScreen(st, Screen::NotifyExceptions);
+    }
 }
 
 // --- Privacy ---------------------------------------------------------------
@@ -1682,29 +1777,46 @@ void drawDataStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
                   store.downloadPath().c_str());
     inputRow(ui, "data-download-path", dlPath, sizeof(dlPath),
              "Download path", "Default downloads folder");
-    if (std::strlen(dlPath) > 0) store.setDownloadPath(dlPath);
+    if (std::strcmp(dlPath, store.downloadPath().c_str()) != 0)
+        store.setDownloadPath(dlPath);
+    {
+        // Batch 9: say where files go and whether the folder is usable.
+        std::string path = store.downloadPath();
+        if (path.empty()) {
+            note(ui, "Files are saved to the Downloads folder in your home "
+                     "directory.");
+        } else {
+            struct stat sb {};
+            bool ok = ::stat(path.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode) &&
+                      ::access(path.c_str(), W_OK) == 0;
+            note(ui, ok ? "Files are saved to this folder."
+                        : "This folder does not exist or is not writable — "
+                          "Telim falls back to Downloads.");
+        }
+    }
     bool askPath = store.askDownloadPath();
     if (toggleRow(ui, "Ask for the download path every time", &askPath,
                   nullptr, hl, "data/download-path"))
         store.setAskDownloadPath(askPath);
-    if (navRow(ui, "Manage local storage", "Cache, clear data", hl,
+    if (navRow(ui, "Storage usage", "Cache, clear data", hl,
                "data/local-storage"))
         openScreen(st, Screen::LocalStorage);
 
     cui_separator(ui);
-    sectionTitle(ui, "Auto-download");
-    bool adPriv = store.autoDownloadPrivate();
-    if (toggleRow(ui, "Auto-download in private chats", &adPriv, nullptr,
-                  hl, "data/auto-download"))
-        store.setAutoDownloadPrivate(adPriv);
-    bool adGroups = store.autoDownloadGroups();
-    if (toggleRow(ui, "Auto-download in groups", &adGroups, nullptr, hl,
-                  "data/auto-download-groups"))
-        store.setAutoDownloadGroups(adGroups);
-    bool adChannels = store.autoDownloadChannels();
-    if (toggleRow(ui, "Auto-download in channels", &adChannels, nullptr,
-                  hl, "data/auto-download-channels"))
-        store.setAutoDownloadChannels(adChannels);
+    sectionTitle(ui, "Automatic media download");
+    if (navRow(ui, "Auto-download", "Wi-Fi, mobile data, roaming", hl,
+               "data/auto-download"))
+        openScreen(st, Screen::AutoDownload);
+
+    cui_separator(ui);
+    sectionTitle(ui, "Connection");
+    {
+        std::string proxyDetail = "Off";
+        for (const settingsx::Proxy &p : st.extra.proxies)
+            if (p.enabled) proxyDetail = p.server;
+        if (navRow(ui, "Proxy", proxyDetail.c_str(), hl, "data/proxy"))
+            openScreen(st, Screen::Proxy);
+    }
 
     cui_separator(ui);
     sectionTitle(ui, "Window");
@@ -1825,44 +1937,10 @@ void drawDataStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
 void drawLocalStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
                       ApiWrap &api, Store &store, bool mock,
                       const std::string &hl) {
-    (void)st;
-    (void)session;
-    (void)api;
-    (void)mock;
-    cui_heading(ui, "Manage local storage", 2);
-    note(ui, "Cache sizes below are the local store's limits. Actual "
-             "usage is measured from the data directory.");
-    // Donut chart of the configured limits (mock values stand in for
-    // measured usage until the cache accounting lands in P2).
-    float values[] = {1.2f, 0.6f, 0.4f, 0.3f};
-    const char *labels[] = {"Photos", "Videos", "Documents", "Other"};
-    cui_chart_opts co{};
-    cui_donut_chart_ex(ui, "local-storage-donut", values, labels, 4, &co);
-    note(ui, "Measured usage: not yet accounted (P2).");
-
-    cui_separator(ui);
-    sectionTitle(ui, "Cache limits");
-    float maxCache = (float)(store.maxCacheSize() / (1024 * 1024 * 1024));
-    cui_slider_opts so{};
-    so.show_value = true;
-    so.format = "%.0f GB";
-    if (cui_slider_ex(ui, "Maximum cache size", &maxCache, 1, 32, &so))
-        store.setMaxCacheSize((int64_t)(maxCache * 1024 * 1024 * 1024));
-    float maxMedia = (float)(store.maxMediaCacheSize() / (1024 * 1024 * 1024));
-    if (cui_slider_ex(ui, "Maximum media cache size", &maxMedia, 1, 16, &so))
-        store.setMaxMediaCacheSize((int64_t)(maxMedia * 1024 * 1024 * 1024));
-    const char *const keepItems[] = {"Forever", "3 days", "1 week", "1 month"};
-    int keepIdx = 0;
-    int kd = store.keepMediaDays();
-    keepIdx = kd == 0 ? 0 : kd <= 3 ? 1 : kd <= 7 ? 2 : 3;
-    if (cui_radio_group(ui, "local-storage-keep", keepItems, 4, &keepIdx)) {
-        int days[] = {0, 3, 7, 30};
-        store.setKeepMediaDays(days[keepIdx]);
-    }
-    if (actionRow(ui, "Clear all cached data", false, hl,
-                  "data/local-storage-clear"))
-        note(ui, "Cache clearing is a P2 track (the cache writer owns "
-                 "the files).");
+    (void)hl;
+    // Batch 9: real numbers (getStorageStatisticsFast /
+    // getStorageStatistics) and a confirmed clear (optimizeStorage).
+    settingsx::drawStorage(ui, st.extra, session, api, store, mock);
 }
 
 // --- Folders ----------------------------------------------------------------
@@ -1870,72 +1948,13 @@ void drawLocalStorage(cui_ctx *ui, SettingsUiState &st, Session &session,
 void drawFolders(cui_ctx *ui, SettingsUiState &st, Session &session,
                  ApiWrap &api, Store &store, bool mock,
                  const std::string &hl) {
-    (void)store;
-    cui_heading(ui, "Chat Folders", 2);
-    note(ui, "Folders organise chats into tabs. The folder list syncs "
-             "from the server (createChatFolder / editChatFolder / "
-             "deleteChatFolder / reorderChatFolders, td_api.tl 15058+).");
-    inputRow(ui, "folders-search", st.foldersSearchBuf,
-             sizeof(st.foldersSearchBuf), "Search folders", "Folder name");
-    bool any = false;
-    for (const auto &kv : session.folders()) {
-        const data::ChatFolder &f = kv.second;
-        if (st.foldersSearchBuf[0] &&
-            !containsFolded(f.name, st.foldersSearchBuf))
-            continue;
-        any = true;
-        std::string label = f.name + " (" +
-                            std::to_string(f.includedChatIds.size()) +
-                            " chats)";
-        cui_text_ex(ui, label.c_str(), nullptr);
-        if (actionRow(ui, "Delete folder", false, hl, "")) {
-            if (!mock) (void)api.chatFilters().deleteChatFolder(f.id);
-        }
-    }
-    if (!any)
-        note(ui, "No folders yet. Folders arrive from the server when "
-                 "live; the mock account has none.");
-    char newFolder[128] = "";
-    inputRow(ui, "folders-new", newFolder, sizeof(newFolder), "New folder",
-             "Folder name");
-    if (actionRow(ui, "Create folder", true, hl, "folders/list")) {
-        if (!mock && newFolder[0]) {
-            // chatFolder (td_api.tl:4240): name is a chatFolderName
-            // object, not a string.
-            Json folder = Json::makeObj();
-            folder.set("@type", Json::makeStr("chatFolder"));
-            Json fname = Json::makeObj();
-            fname.set("@type", Json::makeStr("chatFolderName"));
-            Json ftext = Json::makeObj();
-            ftext.set("@type", Json::makeStr("formattedText"));
-            ftext.set("text", Json::makeStr(newFolder));
-            Json fents;
-            fents.type = Json::Type::Array;
-            ftext.set("entities", fents);
-            fname.set("text", ftext);
-            fname.set("animate_custom_emoji", Json::makeBool(false));
-            folder.set("name", fname);
-            Json icon = Json::makeObj();
-            icon.set("@type", Json::makeStr("chatFolderIcon"));
-            icon.set("name", Json::makeStr(""));
-            folder.set("icon", icon);
-            folder.set("color_id", Json::makeInt(0));
-            folder.set("is_shareable", Json::makeBool(false));
-            Json empty;
-            empty.type = Json::Type::Array;
-            folder.set("pinned_chat_ids", empty);
-            folder.set("included_chat_ids", empty);
-            folder.set("excluded_chat_ids", empty);
-            folder.set("exclude_muted", Json::makeBool(false));
-            folder.set("exclude_read", Json::makeBool(false));
-            folder.set("exclude_archived", Json::makeBool(false));
-            folder.set("include_contacts", Json::makeBool(false));
-            folder.set("include_non_contacts", Json::makeBool(false));
-            folder.set("include_groups", Json::makeBool(false));
-            folder.set("include_channels", Json::makeBool(false));
-            folder.set("include_bots", Json::makeBool(false));
-            (void)api.chatFilters().createChatFolder(folder);
-        }
+    note(ui, "Folders organise chats into tabs. Changes sync to your "
+             "other devices.");
+    // Batch 9: edit / reorder / recommended / invite links.
+    int32_t edit = settingsx::drawFolderList(ui, st.extra, session, api, mock);
+    if (edit >= 0) {
+        settingsx::beginFolderEdit(st.extra, session, edit);
+        openScreen(st, Screen::FolderEdit);
     }
 
     cui_separator(ui);
@@ -2728,6 +2747,23 @@ bool drawSettings(cui_ctx *ui, SettingsUiState &state, bool &open,
             break;
         case Screen::News:
             drawNews(ui, state, session, api, store, mock, hl);
+            break;
+        case Screen::Appearance:
+            settingsx::drawAppearance(ui, state.extra, api, store, mock);
+            break;
+        case Screen::AutoDownload:
+            settingsx::drawAutoDownload(ui, state.extra, api, store, mock);
+            break;
+        case Screen::Proxy:
+            settingsx::drawProxy(ui, state.extra, api, mock);
+            break;
+        case Screen::FolderEdit:
+            if (settingsx::drawFolderEdit(ui, state.extra, session, api, mock))
+                goBack(state);
+            break;
+        case Screen::NotifyExceptions:
+            settingsx::drawExceptions(ui, state.extra, session, state.center,
+                                      api, mock);
             break;
     }
     cui_scroll_end(ui);

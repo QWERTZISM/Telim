@@ -58,6 +58,9 @@
 #include "media/demo_media.h"
 #include "media/ffmpeg_util.h"
 #include "media/mpris.h"
+#include "media/notify_sound.h"
+#include "platform/notifications.h"
+#include "platform/notify_center.h"
 #include "news/news_model.h"
 #include "tdlib_client.h"
 #include "ui/boxes/peer_list_box.h"
@@ -733,6 +736,8 @@ void seedMockBatch5() {
                                        (int64_t)std::time(nullptr));
 }
 
+void seedMockBatch9();  // batch 9: settings + notification mock data
+
 void seedMockData() {
     int64_t mon = daysSinceWeekday(1);  // Monday
     int64_t sun = daysSinceWeekday(0);  // Sunday
@@ -1373,11 +1378,19 @@ void seedMockData() {
         work.name = "Work";
         work.includedChatIds = {-6};
         g_session.setFolder(work);
+        // Batch 9: a second folder so reorder has something to move.
+        telim::data::ChatFolder friends;
+        friends.id = 2;
+        friends.name = "Friends";
+        friends.includeContacts = true;
+        friends.excludeMuted = true;
+        g_session.setFolder(friends);
     }
     seedMockHistoryCore();
     seedMockBatch4();
     seedMockBatch5();
     seedMockBatch7();
+    seedMockBatch9();
 }
 
 int g_selected = 1;  // Alice (mock) / first chat (live)
@@ -1504,6 +1517,26 @@ std::vector<fluid::FluidInspectorData::SharedMediaEntry> g_sharedEntries;
 // settings dialog state and the info-pane dialog state.
 telim::settings::Store g_settingsStore;
 telim::settingsui::SettingsUiState g_settingsUi;
+// Batch 9: desktop notifications (org.freedesktop.Notifications over
+// the D-Bus wire code), the notification centre (policy, grouping,
+// actions) and the frames it needs after handleUpdates.
+telim::platform::NotificationBus g_notifyBus;
+telim::notify::Center g_notify;
+bool g_notifyStarted = false;
+bool g_debugNotify = false;       // TELIM_DEBUG_NOTIFY=1
+bool g_debugNotifyFired = false;
+std::vector<std::string> g_notifyLog;
+std::vector<Json> g_notifyIncoming;  // updateNewMessage messages
+std::vector<std::pair<int64_t, int64_t>> g_notifyReads;  // chat, last read
+int64_t g_colorSchemeAskedAt = 0;
+int g_systemColorScheme = 0;  // portal value (0 = unknown)
+
+void seedMockBatch9() {
+    telim::settingsx::seedMock(g_settingsUi.extra, g_session);
+    g_notify.seedMock(g_session, (int64_t)std::time(nullptr));
+    g_settingsUi.center = &g_notify;
+}
+
 telim::info::InfoState g_infoState;
 // Features tranche state (calls, inline bots, tgw, Passport, payments,
 // IV, export, statistics pages, WebAuthn). Drawn by draw_features()
@@ -1601,6 +1634,49 @@ telim::tray::Tray g_tray;
 bool g_trayStarted = false;
 bool g_windowIconSet = false;  // _NET_WM_ICON set once from the brand mark
 bool g_windowVisible = true;
+
+// The chat the user is looking at right now (0 when the window is
+// hidden or minimised): messages there never pop a notification.
+int64_t notifyFocusedChat() {
+    if (!g_windowVisible) return 0;
+    if (cui_app_window_state(nullptr) == CUI_WINDOW_MINIMIZED) return 0;
+    return g_selectedChatId;
+}
+
+void notifyShow(const telim::notify::Incoming &in) {
+    int64_t now = (int64_t)std::time(nullptr);
+    g_notify.prefs = telim::notify::prefsFromStore(g_settingsStore);
+    g_notify.inlineReply = g_notifyBus.hasCapability("inline-reply");
+    uint64_t cookie = 0;
+    telim::platform::Notification n;
+    telim::notify::Decision d;
+    if (!g_notify.onIncoming(g_session, in, now, notifyFocusedChat(), cookie,
+                             n, d)) {
+        if (g_debugNotify)
+            std::fprintf(stderr, "telim: notification skipped (%s)\n",
+                         telim::notify::skipName(d.skip));
+        return;
+    }
+    bool sent = g_notifyBus.notify(cookie, n);
+    if (d.sound) telim::media::playNotificationTone(g_notify.prefs.volume);
+    if (g_debugNotify)
+        std::fprintf(stderr, "telim: notification %s: %s — %s\n",
+                     sent ? "sent" : "logged (no notification server)",
+                     n.summary.c_str(), n.body.c_str());
+}
+
+// After handleUpdates: new messages -> notifications, reads -> close.
+void processNotifications() {
+    for (const Json &m : g_notifyIncoming) {
+        telim::notify::Incoming in;
+        if (telim::notify::parseIncoming(m, in)) notifyShow(in);
+    }
+    g_notifyIncoming.clear();
+    for (const auto &r : g_notifyReads)
+        for (uint64_t c : g_notify.onRead(r.first, r.second))
+            g_notifyBus.close(c);
+    g_notifyReads.clear();
+}
 bool g_firstFrame = true;
 bool g_welcomeDone = false;    // user pressed "Start Messaging"
 bool g_qrRequested = false;    // requestQrCodeAuthentication sent
@@ -1741,6 +1817,23 @@ void applyUpdates(const std::vector<Json> &updates) {
     std::vector<Json> rest;
     rest.reserve(updates.size());
     for (const Json &frame : updates) {
+        // Batch 9: settings answers (consumed), folder order (observed);
+        // notification settings (observed) and scope answers (consumed);
+        // new messages / reads are kept for processNotifications().
+        if (telim::settingsx::applyFrame(g_settingsUi.extra, g_session, frame))
+            continue;
+        if (g_notify.applyFrame(frame, (int64_t)std::time(nullptr))) continue;
+        {
+            const std::string ft = frame.tdType();
+            if (ft == "updateNewMessage") {
+                if (const Json *m = frame.find("message"))
+                    g_notifyIncoming.push_back(*m);
+            } else if (ft == "updateChatReadInbox") {
+                const Json *cid = frame.find("chat_id");
+                const Json *lr = frame.find("last_read_inbox_message_id");
+                if (cid && lr) g_notifyReads.push_back({cid->asInt(), lr->asInt()});
+            }
+        }
         if (telim::dialogs::applyGlobalSearchResponse(
                 telim::dialogs::globalSearchResults(), g_session, frame))
             continue;
@@ -1937,6 +2030,7 @@ void applyUpdates(const std::vector<Json> &updates) {
         rest.push_back(frame);
     }
     if (!rest.empty()) g_api.handleUpdates(rest, g_selectedChatId);
+    processNotifications();
     // Live streaming: deliver newly-landed download ranges to the
     // media viewer's player (see pumpStreamingDownloads).
     pumpStreamingDownloads();
@@ -5522,22 +5616,50 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
 }
 
 // ------------------------------------------------------------- Fluid chat view
+// Batch 9: texture for the Appearance chat background ("solid:…",
+// "gradient:…", "cloud:<id>:<fill>"), rebuilt when the value changes.
+cui_texture chatBackgroundTexture(cui_ctx *ui) {
+    static std::string key;
+    static cui_texture tex = 0;
+    std::string v = g_settingsStore.chatBackground();
+    telim::settingsx::ChatBg bg = telim::settingsx::parseChatBg(v);
+    if (bg.kind == telim::settingsx::ChatBg::Kind::None) return 0;
+    if (v != key || tex == 0) {
+        if (tex) cui_image_destroy(ui, tex);
+        const int w = 4, h = 256;
+        std::vector<uint8_t> px =
+            telim::settingsx::gradientPixels(bg.top, bg.bottom, w, h);
+        tex = cui_image_create(ui, w, h, px.data());
+        key = v;
+    }
+    return tex;
+}
+
 void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     const fluid::FluidPalette &pal = fluid::fluid_palette(g_fluid.dark);
     // Wallpaper (Fluid pack v2): the chat column sits in a STACK whose
     // first child is the wallpaper image; the column itself goes
     // transparent so the image shows through the message area. Without
     // a wallpaper the column keeps its palette background, as before.
-    const bool hasWallpaper = !g_fluid.wallpaper.empty();
+    // Batch 9: a colour / gradient / server-background fill (Appearance)
+    // draws like a wallpaper image from a generated texture.
+    cui_texture bgTex = chatBackgroundTexture(ui);
+    const bool hasWallpaper = !g_fluid.wallpaper.empty() || bgTex != 0;
     cui_box stack{};
     stack.dir = CUI_STACK;
     stack.width = CUI_FILL;
     stack.height = CUI_FILL;
     cui_box_begin(ui, &stack);
-    if (hasWallpaper)
+    if (bgTex) {
+        cui_image_opts bio{};
+        bio.width = CUI_FILL;
+        bio.height = CUI_FILL;
+        cui_image_ex(ui, bgTex, &bio);
+    } else if (hasWallpaper) {
         telim::fluid_assets::wallpaper_image(
             ui, g_fluid.wallpaper.c_str(),
             telim::fluid_assets::dark_theme(ui));
+    }
     if (g_session.chats().empty()) {
         cui_box col{};
         col.width = CUI_FILL;
@@ -7329,8 +7451,23 @@ void openExternalUrl(cui_ctx *ui, const std::string &url) {
 }
 
 void frame(cui_ctx *ui, void *) {
+    // Batch 9: theme mode "System" follows the desktop's colour scheme
+    // (freedesktop portal, else GTK_THEME); Light/Dark are explicit.
+    if (g_settingsStore.themeMode() == 0) {
+        bool dark = telim::settingsx::systemPrefersDark(
+            g_systemColorScheme, std::getenv("GTK_THEME"));
+        g_settingsUi.extra.systemThemeDark = dark;
+        if (dark != g_fluid.dark) {
+            g_settingsStore.setDark(dark);
+            g_fluid.dark = dark;
+        }
+    }
     fluid::fluid_apply_theme(ui, g_fluid.dark);
-    cui_set_reduced_motion(ui, g_fluid.reducedMotion);
+    // Batch 9: text size (Appearance) and reduced motion.
+    cui_theme_get(ui)->font_scale =
+        (float)g_settingsStore.fontScalePercent() / 100.0f;
+    cui_set_reduced_motion(ui, g_fluid.reducedMotion ||
+                                   g_settingsStore.experimental("reduced-motion"));
 
     // UI-loop wake fix (the event-block this tranche fixes): the CUI loop
     // only redraws on X events, so auth/network updates never appeared
@@ -7385,6 +7522,19 @@ void frame(cui_ctx *ui, void *) {
             if (!g_mpris.start(g_audio))
                 std::fprintf(stderr, "telim: MPRIS disabled: %s\n",
                              g_mpris.lastError().c_str());
+        }
+        // Batch 9: desktop notifications client (same session bus,
+        // its own connection). No bus: notifications are a no-op.
+        if (!g_notifyStarted) {
+            g_notifyStarted = true;
+            if (g_debugNotify) g_notifyBus.setLogSink(&g_notifyLog);
+            if (!g_notifyBus.start())
+                std::fprintf(stderr, "telim: desktop notifications disabled: %s\n",
+                             g_notifyBus.lastError().c_str());
+            else
+                g_notifyBus.requestColorScheme();
+            g_colorSchemeAskedAt = (int64_t)std::time(nullptr);
+            g_settingsUi.center = &g_notify;
         }
     }
 
@@ -7451,6 +7601,91 @@ void frame(cui_ctx *ui, void *) {
     // MPRIS (Completion B): dispatch pending bus messages + emit
     // property changes. Quit/Raise from a media client act like the
     // tray actions. pump() is a no-op while the service is disabled.
+    // Batch 9: notification bus events (actions, inline replies,
+    // closes, the portal colour scheme), the focused-chat close, the
+    // settings screen's test buttons and the TELIM_DEBUG_NOTIFY sample.
+    if (g_notifyStarted) {
+        for (const telim::platform::BusEvent &e : g_notifyBus.pump()) {
+            using K = telim::platform::BusEvent::Kind;
+            if (e.kind == K::ColorScheme) {
+                g_systemColorScheme = (int)e.value;
+                g_settingsUi.extra.systemThemeKnown = true;
+                continue;
+            }
+            telim::notify::Action a = g_notify.onBusEvent(e);
+            using A = telim::notify::Action::Kind;
+            if (a.kind == A::OpenChat) {
+                int idx = findChatIndex(a.chatId);
+                if (idx >= 0) {
+                    selectChat(idx);
+                    g_fluid.singleShowChat = true;
+                }
+                cui_app_restore(nullptr);
+                g_windowVisible = true;
+            } else if (a.kind == A::MarkRead || a.kind == A::Reply) {
+                if (a.kind == A::Reply && !a.text.empty()) {
+                    telim::SendOptions o;
+                    if (!a.messageIds.empty()) o.replyToMessageId = a.messageIds.back();
+                    g_api.sendText(a.chatId, a.text, o);
+                }
+                if (g_mock) {
+                    int64_t last = a.messageIds.empty() ? 0 : a.messageIds.back();
+                    g_session.applyChatReadInbox(a.chatId, last, 0);
+                } else if (!a.messageIds.empty()) {
+                    g_api.client().send(
+                        telim::notify::markReadRequest(a.chatId, a.messageIds));
+                }
+                g_notifyBus.close(e.cookie);
+            }
+        }
+        int64_t now = (int64_t)std::time(nullptr);
+        if (g_notifyBus.available() && now - g_colorSchemeAskedAt > 60) {
+            g_colorSchemeAskedAt = now;
+            g_notifyBus.requestColorScheme();
+        }
+        int64_t focused = notifyFocusedChat();
+        auto fit = g_notify.active.find(focused);
+        if (focused != 0 && fit != g_notify.active.end()) {
+            g_notifyBus.close(fit->second.cookie);
+            g_notify.active.erase(fit);
+        }
+        if (!g_mock && !g_notify.scopesRequested &&
+            g_td.authState() == AuthState::Ready)
+            g_notify.requestScopes(g_api);
+        bool fireSample = g_settingsUi.extra.testNotifyRequested ||
+                          (g_debugNotify && !g_debugNotifyFired && g_mock);
+        if (fireSample) {
+            g_settingsUi.extra.testNotifyRequested = false;
+            g_debugNotifyFired = true;
+            // A sample message from a chat that is not open (mock: the
+            // first other private chat; live: the newest other chat).
+            int64_t chatId = 0;
+            for (const telim::data::Chat &c : g_session.chats())
+                if (c.id != g_selectedChatId && c.kind != "Saved" &&
+                    c.kind != "Channel" &&
+                    c.mute != telim::data::Chat::Mute::Muted) {
+                    chatId = c.id;
+                    break;
+                }
+            if (chatId != 0) {
+                telim::notify::Incoming in;
+                in.chatId = chatId;
+                in.messageId = (int64_t)now * 10;  // above any read mark
+                in.text = "This is how Telim notifications look.";
+                in.date = now;
+                notifyShow(in);
+                g_settingsUi.extra.notifyStatus =
+                    g_notifyBus.available()
+                        ? "Test notification sent."
+                        : "No notification server on this desktop session.";
+            }
+        }
+        if (g_settingsUi.extra.testSoundRequested) {
+            g_settingsUi.extra.testSoundRequested = false;
+            if (!telim::media::playNotificationTone(g_settingsStore.masterVolume()))
+                g_settingsUi.extra.notifyStatus = "No sound output available.";
+        }
+    }
     if (g_mprisStarted) {
         g_mpris.pump();
         if (g_mpris.takeQuitRequested()) {
@@ -7922,9 +8157,30 @@ int main(int argc, char **argv) {
         telim::settingsui::Screen s =
             telim::settingsui::screenFromId(ds);
         g_settingsUi.stack = {telim::settingsui::Screen::Main};
+        // Batch 9: sub-screens open with their parent underneath
+        // (storage / autodl / proxy under Advanced, folder-edit under
+        // Folders, exceptions under Notifications).
+        using SS = telim::settingsui::Screen;
+        if (s == SS::LocalStorage || s == SS::AutoDownload || s == SS::Proxy)
+            g_settingsUi.stack.push_back(SS::DataStorage);
+        if (s == SS::FolderEdit) {
+            g_settingsUi.stack.push_back(SS::Folders);
+            int32_t first = g_session.folders().empty()
+                                ? 0
+                                : g_session.folders().begin()->first;
+            telim::settingsx::beginFolderEdit(g_settingsUi.extra, g_session,
+                                              first);
+        }
+        if (s == SS::NotifyExceptions)
+            g_settingsUi.stack.push_back(SS::Notifications);
         if (s != telim::settingsui::Screen::Main)
             g_settingsUi.stack.push_back(s);
     }
+    // Batch 9: TELIM_DEBUG_NOTIFY=1 fires one sample notification (to
+    // the session bus when there is one, else to the log) and prints
+    // every notification decision on stderr.
+    if (const char *dn = std::getenv("TELIM_DEBUG_NOTIFY"))
+        g_debugNotify = std::atoi(dn) != 0;
     // TELIM_DEBUG_SETTINGS_SEARCH=<query> pre-fills the settings
     // search (headless verification of the search index).
     if (const char *ss = std::getenv("TELIM_DEBUG_SETTINGS_SEARCH")) {

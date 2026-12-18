@@ -144,11 +144,33 @@ an overlay panel and then a single pane on smaller windows.
 - Account settings: name, bio, usernames, profile photo, birthday
 - Privacy and security: privacy rules, blocked users, active sessions,
   connected websites, two-step verification, account self-destruct timer
+- Notifications: on or off for private chats, groups and channels,
+  message previews, mentions in muted chats, per-chat mute (1 hour,
+  8 hours, 1 day, 7 days or forever) and an exceptions list
+- Do not disturb: pause every notification for 1 hour, 8 hours, until
+  tomorrow morning or a time you choose
+- Data and storage: storage usage by type and by chat, clear the cache
+  with a confirmation, how long to keep media and the cache size limit,
+  and the download folder
+- Automatic media download for Wi-Fi, mobile data and roaming, with
+  Low / Medium / High presets and per-type size limits
+- Proxies: add MTProto and SOCKS5 proxies (or paste a proxy link),
+  switch between them, check their ping, remove them
+- Chat folders: create and edit folders (included and excluded chats
+  and chat types), reorder them, add recommended folders and share a
+  folder with an invite link
 - Notification sounds, settings search
-- Appearance: light and dark themes, compact density, reduced motion,
-  resizable and remembered column widths
+- Appearance: System, Light or Dark theme, text size, compact density,
+  reduced motion, chat backgrounds (your Telegram backgrounds, a colour
+  or a gradient) and resizable, remembered column widths
 
 **Desktop integration**
+- Desktop notifications for new messages with the sender and a preview
+  (or hidden), one notification per chat that updates as messages
+  arrive and closes when you read the chat, and Open, Mark as read and
+  Reply actions (reply right in the notification where the desktop
+  supports it)
+- A short notification sound of Telim's own, with an on/off switch
 - System tray icon with unread badge and menu (Linux / X11)
 - Remembered window size and position
 

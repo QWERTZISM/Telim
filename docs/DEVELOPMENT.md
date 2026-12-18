@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Stickers batch 8](#stickers-batch-8--stickers-emoji-and-gifs-19-dec-2026)
-  — the latest tranche; batches 7 to 1 follow it
+- [Notifications batch 9](#notifications-batch-9--notifications-and-settings-fill-in-19-dec-2026)
+  — the latest tranche; batches 8 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -54,6 +54,193 @@ specific screen at startup for screenshots, e.g.
 `TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Notifications batch 9 — notifications and settings fill-in (19 Dec 2026)
+
+Branch `feature/notifications-settings`, cut from `main` at `e33ba64`
+(after PR #14). Implements roadmap batch 9 (gap report §3.12 settings,
+§3.21 platform). TDLib names were checked against `td_api.tl` (the copy
+the earlier batches used); tdesktop was read as behaviour reference
+only (window/notifications_manager, settings_notifications,
+settings_advanced, local storage box, proxy box, folders); no code
+copied.
+
+**Layout:** `src/platform/notifications.{h,cpp}` is the D-Bus client
+for `org.freedesktop.Notifications` (pure body encoders and parsers
+plus `NotificationBus`). It reuses the MPRIS wire code in
+`src/media/mpris.{h,cpp}` (message build/parse, `Reader`, bus address,
+EXTERNAL auth); `dbus::connectSessionBus` is now shared instead of
+private to MPRIS. `src/platform/notify_center.{h,cpp}` is the policy
+(what to notify, grouping, actions, request builders, DND maths).
+`src/media/notify_sound.{h,cpp}` generates and plays the tone.
+`src/ui/settings_extra.h` + `settings_extra.cpp` (pure parsers,
+request builders, frame routing, mock data) and
+`settings_extra_view.cpp` (CUI screens) fill in the settings; the
+existing `src/ui/settings.cpp` screens call into them. main.cpp owns
+the bus and the centre, routes frames (answers consumed, updates
+observed) and turns bus events into actions.
+
+**Desktop notifications:** `Notify(susssasa{sv}i)` with app name
+Telim, icon `telim`, actions `default` (Open), `read` (Mark as read)
+and Reply, and the hints `desktop-entry=telim`, `category=im.received`,
+`urgency=1` (byte) and `suppress-sound=true` (Telim plays its own
+tone). The handshake subscribes to `ActionInvoked`,
+`NotificationClosed` and `NotificationReplied` with `AddMatch` and asks
+`GetCapabilities`; when the server lists `inline-reply` (KDE Plasma)
+the Reply action becomes `inline-reply` with
+`x-kde-reply-placeholder-text`, and the typed text is sent with
+`ApiWrap::sendText` (replying to the newest notified message) and the
+chat is marked read; elsewhere Reply opens the chat. One notification
+per chat: a newer message replaces it in place (`replaces_id`, "3 new
+messages" + the latest line); `updateChatReadInbox` past the last
+notified message, opening the chat with the window visible, Mark as
+read (`viewMessages` with `messageSourceNotification`, `force_read`)
+or a server close all close it (`CloseNotification`, deferred until
+the server id arrives when needed). With no session bus (or a refused
+auth) the client stays off and every call is a no-op; the reason is
+printed once.
+
+**Policy:** nothing for own messages, Saved Messages, a message already
+read, or the chat that is open while the window is visible and not
+minimised. Per-chat settings keep TDLib's `use_default_*` flags
+(observed from `updateNewChat` / `updateChatNotificationSettings`;
+Session's flattened mute is the fallback in mock mode); "use default"
+falls back to the scope (private / groups / channels) from
+`getScopeNotificationSettings` (asked once after login) and
+`updateScopeNotificationSettings`. A mention notifies a muted chat
+unless mention notifications are disabled. Preview: the app-wide
+"show sender" / "show text" switches, then the chat's or scope's
+`show_preview`; with both hidden the notification says "You have a new
+message". Sound: the app switch and `sound_id` 0 (silent) at chat or
+scope level.
+
+**Sound:** Telim ships no Telegram sounds. The default tone is
+generated (E6 then A6 sine notes, 0.32 s, 48 kHz mono, soft attack and
+decay) and played through `libpulse-simple` on a detached worker
+thread at the master volume; overlapping tones are dropped. Settings →
+Notifications has Play test sound and Send a test notification.
+
+**Do not disturb:** Settings → Notifications: 1 hour, 8 hours, until
+tomorrow (09:00 local time the next day) or a custom number of minutes;
+stored locally (`dnd_until`) and shown as "Notifications paused for 25
+min / until tomorrow 09:00" with Resume. Per-chat mute presets (1 h,
+8 h, 1 day, 7 days, forever, unmute) build `setChatNotificationSettings`
+(forever = INT32_MAX). Scope switches (on/off, preview, mentions) send
+`setScopeNotificationSettings`. Exceptions
+(`getChatNotificationSettingsExceptions` per scope) list chats with
+their own settings, with 1h / 8h / Mute / Unmute / Remove exception
+(reset to every default).
+
+**Data and storage:** Storage usage (`getStorageStatisticsFast` +
+`getStorageStatistics` with 20 chats): total, a meter against the
+cache limit, a donut and rows by file type, and the largest chats.
+Clear cache asks first (inline warning + Cancel / Clear cache), then
+`optimizeStorage` (size/ttl/count/immunity 0, deleted-file statistics
+returned and reported as "Cleared 1.2 GB (2841 files)"). Keep media (1
+week / 1 month / 3 months / forever) and the maximum cache size send
+`optimizeStorage` with the ttl / size limit. The download folder is a
+typed path with a check (exists and writable, else Downloads is used).
+
+**Auto-download:** `getAutoDownloadSettingsPresets`; per network type
+(Wi-Fi / mobile / roaming / other) an on/off switch, Low / Medium /
+High / Custom, photo / video / file size sliders and the preload and
+less-data-for-calls switches; every change sends
+`setAutoDownloadSettings` with that network type. Initial values are
+Telegram's usual split (medium on Wi-Fi, low on mobile, off while
+roaming) because TDLib has no getter for the current settings.
+
+**Proxy:** `getProxies`, a Use proxy switch (`enableProxy` /
+`disableProxy`), per proxy Use, Check (`pingProxy`, shown in ms or
+Unavailable) and Remove (`removeProxy`), and an Add form for MTProto
+(server, port, secret) or SOCKS5 (server, port, optional user and
+password) with validation, plus `tg://proxy` / `tg://socks` /
+`t.me/proxy|socks` links (`addProxy` with `proxy` + `comment`).
+HTTP proxies are parsed and shown; web proxies are not listed.
+
+**Chat folders:** the list follows the server order
+(`updateChatFolders`), with Edit, Move up / Move down
+(`reorderChatFolders` with `main_chat_list_position`) and Delete. The
+editor (`createChatFolder` / `editChatFolder`) has the name (1–12
+characters), included chat types, included chats (add by name,
+remove), excluded types, and — for existing folders — invite links
+(`getChatFolderInviteLinks`, `createChatFolderInviteLink` with the
+folder's groups and channels, `deleteChatFolderInviteLink`).
+Recommended folders (`getRecommendedChatFolders`) can be added in one
+click.
+
+**Appearance (new screen):** Theme System / Light / Dark. System reads
+the freedesktop portal (`org.freedesktop.portal.Settings.ReadOne
+org.freedesktop.appearance color-scheme`, re-read every minute) and
+falls back to `GTK_THEME` (`:dark` / `-dark`), else light. Density,
+text size 80–150 % (CUI `font_scale`, with a preview line), reduce
+motion. Chat background: the account's backgrounds
+(`getInstalledBackgrounds`; td_api.tl has no `getBackgrounds`) applied
+with `setDefaultBackground`, or a solid colour / two-colour gradient
+(`setDefaultBackground` with `backgroundTypeFill`). Locally the chat
+column draws the fill colours as a generated texture; pattern and
+photo wallpapers are drawn as their fill colours only (a photo
+wallpaper without colours keeps the default). Choosing a Fluid
+wallpaper on Settings clears the custom background and vice versa.
+
+**Fixes on the way:** MPRIS failed against a real `dbus-daemon`
+("unexpected reply to RequestName") because the bus's NameAcquired
+signal arrives between the replies; the handshake now skips signals
+while it waits for a reply.
+
+**Tests:** `tests/test_notify_settings.cpp` (CTest `notify_settings`,
+338 checks): Notify / Close / AddMatch / ReadOne body encodings decoded
+field by field (alignment of `as` and `a{sv}`, empty arrays, every
+hint type), the signal / reply parsers (wrong interface rejected,
+`v(u)` and `v(v(u))` colour scheme), a full fake-bus round trip on a
+socketpair (auth, Hello + NameAcquired, three AddMatch,
+GetCapabilities with inline-reply, Notify then replace with
+`replaces_id`, ActionInvoked / NotificationReplied / NotificationClosed
+for our ids only, CloseNotification, close before the id is known,
+ReadOne), the no-bus and refused-auth paths, the whole notification
+policy, grouping / close-on-read / action mapping, frame routing, DND
+presets and labels (UTC+03:30), every request shape, the tone, and the
+storage / auto-download / proxy / folder / background / exception
+parsers, requests, routing and mock data. ctest 52/52.
+
+**Verified against a real bus:** with `dbus-daemon --session` and
+`dbus-monitor` in the sandbox, `TELIM_DEBUG_NOTIFY=1 ./telim --mock`
+sends `GetCapabilities` and a `Notify` that dbus-monitor decodes as
+`"Telim", 0, "telim", "Family Group", "This is how Telim notifications
+look.", [default, Open, read, Mark as read, reply, Reply],
+{desktop-entry: "telim", category: "im.received", urgency: byte 1,
+suppress-sound: true}, -1`. There was no notification server on that
+bus, so no popup was drawn and no action came back.
+
+**Dev overrides (mock):** `TELIM_DEBUG_SETTINGS=notifications|storage|
+autodl|proxy|folders|folder-edit|appearance|notify-exceptions` opens
+that screen (sub-screens open over their parent; folder-edit edits the
+Work folder). `TELIM_DEBUG_NOTIFY=1` fires one sample notification from
+a chat that is not open (to the session bus when there is one, else it
+is only logged) and prints every notification decision on stderr. Mock
+data: storage numbers, presets, two proxies (one active), a second
+folder (Friends) and two recommended folders, three backgrounds, and
+exceptions from the muted demo chats; channels are muted by scope.
+
+**Screenshots:** `shots/batch9/` in the build tree (light 1440x900 for
+notifications, storage, autodl, proxy, folders, folder-edit,
+appearance and notify-exceptions; dark for notifications).
+
+**Limits:** live TDLib paths are untested (request-shape tests and
+mock mode only): scope / chat notification settings, exceptions,
+storage statistics and `optimizeStorage`, auto-download, proxies and
+`pingProxy`, folder edits and invite links, backgrounds. No popup was
+seen on a real notification server and no action / inline reply came
+back from one (only the fake bus in the tests). Notifications are built
+from `updateNewMessage`, not TDLib's notification groups, so messages
+TDLib delivers while catching up after a long offline period can
+notify too (they are skipped only when already read). Per-chat custom
+sounds are not played: any non-silent sound plays Telim's tone.
+Do not disturb is local to this device and does not read the desktop's
+own DND. No avatar image in notifications. The auto-download screen
+cannot show the current server values (TDLib has no getter). Server
+background images (patterns, photos) are not downloaded or drawn; their
+colours are. Folder icons / colours and per-folder exclusions of single
+chats are not editable yet; there is no folder-invite join flow here.
 
 ## Stickers batch 8 — stickers, emoji and GIFs (19 Dec 2026)
 

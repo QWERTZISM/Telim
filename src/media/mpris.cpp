@@ -767,6 +767,11 @@ int connectBusSocket(std::string *error) {
 
 }  // namespace
 
+int dbus::connectSessionBus(std::string *error) {
+    std::string dummy;
+    return connectBusSocket(error ? error : &dummy);
+}
+
 MprisService::MprisService() = default;
 
 MprisService::~MprisService() { stop(); }
@@ -939,7 +944,18 @@ bool MprisService::handshake() {
                                        kBusInterface, "Hello", "", {})))
         return false;
     dbus::ParsedMessage reply;
-    if (!readMessageBlocking(reply, 2000)) return false;
+    // A real bus sends NameAcquired (a signal) right after the Hello
+    // reply; skip signals while waiting for a reply (batch 9 fix, seen
+    // against dbus-daemon 1.16).
+    auto readReply = [&](uint32_t serial) {
+        for (int i = 0; i < 16; i++) {
+            if (!readMessageBlocking(reply, 2000)) return false;
+            if (reply.type == 4) continue;
+            if (reply.replySerial == serial) return true;
+        }
+        return false;
+    };
+    if (!readReply(helloSerial)) return false;
     if (reply.type != 2 || reply.replySerial != helloSerial) {
         lastError_ = "unexpected reply to Hello";
         return false;
@@ -983,7 +999,7 @@ bool MprisService::handshake() {
                                            "RequestName", "su", bodyW.buf)))
             return false;
     }
-    if (!readMessageBlocking(reply, 2000)) return false;
+    if (!readReply(nameSerial)) return false;
     if (reply.type != 2 || reply.replySerial != nameSerial) {
         lastError_ = "unexpected reply to RequestName";
         return false;
