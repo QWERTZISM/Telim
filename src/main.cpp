@@ -3865,8 +3865,20 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
                 g_translateBox.skipLanguages = g_msgx.settings.doNotTranslate;
             }
             if (g_mock) {
+                std::string to = g_translateBox.toLanguage;
+                int toIdx = g_translateBox.langIdx;
                 telim::boxesb::seedMockTranslate(g_translateBox, chatId,
                                                  messageId, m->text);
+                // Batch 10: keep the user's language and list; the
+                // seeded Spanish posts have canned results.
+                g_translateBox.toLanguage = to;
+                g_translateBox.langIdx = toIdx;
+                g_translateBox.skipLanguages = g_msgx.settings.doNotTranslate;
+                std::string mt = telim::msgx::mockTranslate(m->text, to);
+                g_translateBox.translatedText =
+                    mt.rfind("[MOCK", 0) == 0
+                        ? telim::boxesb::mockTranslateText(m->text, to)
+                        : mt;
             } else {
                 (void)telim::boxesb::requestTranslate(g_api,
                                                       g_translateBox);
@@ -5359,6 +5371,13 @@ void drawOverlayBoxes(cui_ctx *ui) {
                                                       g_translateBox);
         }
         (void)telim::boxesb::drawTranslateBox(ui, g_translateBox, g_mock);
+        // Batch 10: the box's don't-translate list is the setting.
+        if (g_translateBox.skipLanguages != g_msgx.settings.doNotTranslate) {
+            g_msgx.settings.doNotTranslate = g_translateBox.skipLanguages;
+            g_settingsStore.set("translate_skip", telim::msgx::encodeLanguageList(
+                                                      g_translateBox.skipLanguages));
+            g_settingsStore.save();
+        }
     }
     if (g_urlAuthBox.open) {
         if (g_urlAuthBox.variant ==
@@ -9181,7 +9200,8 @@ int main(int argc, char **argv) {
                           sizeof g_usernameBox.field, "newname123");
             g_usernameBox.fieldPrev.clear();
         }
-        if (std::getenv("TELIM_DEBUG_TRANSLATE")) {
+        if (const char *tr = std::getenv("TELIM_DEBUG_TRANSLATE");
+            tr && std::string(tr) == "1") {  // batch 10 uses bar|on|message
             g_translateBox = telim::boxesb::TranslateState{};
             g_translateBox.open = true;
             telim::boxesb::seedMockTranslate(

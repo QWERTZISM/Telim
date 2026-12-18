@@ -846,6 +846,10 @@ RowLayout layoutRow(const LayoutInput &in) {
                 if (m.media.kind == "sticker") {
                     aw = std::min(180.0f, innerMax);
                     gridH = aw;
+                } else if (m.media.kind == "videoNote") {
+                    // Batch 10: round videos are circles (200 px).
+                    aw = std::min(200.0f, innerMax);
+                    gridH = aw;
                 } else {
                     gridH = std::clamp(aw * ar, 120.0f, 360.0f);
                 }
@@ -857,17 +861,19 @@ RowLayout layoutRow(const LayoutInput &in) {
                 cui_texture tex = 0;
                 if (in.state && in.state->mediaThumbnailFor)
                     tex = in.state->mediaThumbnailFor(in.ui, *it);
+                const bool isRound = it->media.kind == "videoNote";
+                const cui_corners cr = isRound ? CUI_CORNERS(r.w * 0.5f) : CUI_CORNERS(8);
                 if (tex && it->media.kind == "sticker") {
                     addImage(inner, r, tex, CUI_CORNERS(0));
                 } else if (tex) {
-                    addImage(inner, r, tex, CUI_CORNERS(8));
+                    addImage(inner, r, tex, cr);
                 } else if (it->media.kind == "sticker" && !it->media.stickerEmoji.empty()) {
                     // Not downloaded / decodable yet: the sticker's emoji.
                     addText(inner, r.x + r.w * 0.5f - 18, r.y + r.h * 0.5f - 20,
                             it->media.stickerEmoji, CUI_FONT_BODY, 32,
                             pal.text);
                 } else {
-                    addRect(inner, r, CUI_CORNERS(8),
+                    addRect(inner, r, cr,
                             mine ? withAlpha(pal.outgoingText, 0.15f) : pal.field);
                     addIcon(inner, r, CUI_ICON_DOWNLOAD, 22,
                             mine ? pal.outgoingText : pal.muted);
@@ -882,9 +888,11 @@ RowLayout layoutRow(const LayoutInput &in) {
                                           ? std::string("GIF")
                                           : fmtDuration(it->media.duration);
                     float dw = M.width(dur, CUI_FONT_MEDIUM, 11) + 10;
-                    addRect(inner, cui_rect{r.x + 6, r.y + 6, dw, 18},
+                    float bx = isRound ? r.x + r.w * 0.5f - dw * 0.5f : r.x + 6;
+                    float byy = isRound ? r.y + r.h - 28 : r.y + 6;
+                    addRect(inner, cui_rect{bx, byy, dw, 18},
                             CUI_CORNERS(9), CUI_RGBA(0x00000078));
-                    addText(inner, r.x + 11, r.y + 8, dur, CUI_FONT_MEDIUM, 11,
+                    addText(inner, bx + 5, byy + 2, dur, CUI_FONT_MEDIUM, 11,
                             rgb(0xFFFFFF));
                 }
                 Hit h;
