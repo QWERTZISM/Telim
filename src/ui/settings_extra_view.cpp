@@ -401,10 +401,14 @@ int32_t drawFolderList(cui_ctx *ui, State &st, data::Session &session,
     for (size_t i = 0; i < order.size(); i++) {
         const data::ChatFolder *f = session.folder(order[i]);
         if (!f) continue;
-        std::string sub = std::to_string(f->includedChatIds.size()) + " chats";
-        if (f->includeContacts || f->includeGroups || f->includeChannels ||
-            f->includeBots || f->includeNonContacts)
-            sub += " + chat types";
+        size_t nChats = f->includedChatIds.size();
+        bool types = f->includeContacts || f->includeGroups ||
+                     f->includeChannels || f->includeBots ||
+                     f->includeNonContacts;
+        std::string sub = nChats == 1 ? std::string("1 chat")
+                                      : std::to_string(nChats) + " chats";
+        if (types) sub = nChats == 0 ? std::string("Chat types")
+                                     : sub + " + chat types";
         row(ui, f->name.c_str(), sub, "", CUI_ICON_FOLDER);
         rowBegin(ui);
         if (smallButton(ui, "Edit")) edit = f->id;
@@ -771,7 +775,10 @@ void drawScopes(cui_ctx *ui, State &st, notify::Center *center,
         notify::ScopeNotify sc = center ? center->scopes[i] : notify::ScopeNotify{};
         bool on = sc.muteUntil == 0;
         bool preview = sc.showPreview;
-        std::string exc = std::to_string(st.exceptions[i].size()) + " exceptions";
+        size_t nExc = st.exceptions[i].size();
+        std::string exc = nExc == 0 ? std::string("No exceptions")
+                          : std::to_string(nExc) +
+                                (nExc == 1 ? " exception" : " exceptions");
         std::string title = names[i];
         bool changed = toggle(ui, title.c_str(), &on,
                               st.exceptionsLoaded[i] ? exc.c_str() : nullptr);
@@ -817,10 +824,19 @@ void drawExceptions(cui_ctx *ui, State &st, data::Session &session,
     for (int64_t id : st.exceptions[s]) {
         const data::Chat *c = session.chat(id);
         std::string state = "Custom";
-        if (c && c->mute == data::Chat::Mute::Muted)
-            state = c->muteUntil == 0 || c->muteUntil > now + 365LL * 86400
-                        ? "Muted"
-                        : "Muted for now";
+        if (c && c->mute == data::Chat::Mute::Muted) {
+            int64_t left = c->muteUntil - now;
+            if (c->muteUntil == 0 || left > 365LL * 86400)
+                state = "Muted";
+            else if (left <= 0)
+                state = "Unmuted";
+            else if (left < 3600)
+                state = "Muted for " + std::to_string((left + 59) / 60) + " min";
+            else if (left < 2 * 86400)
+                state = "Muted for " + std::to_string((left + 1799) / 3600) + " h";
+            else
+                state = "Muted for " + std::to_string((left + 43199) / 86400) + " days";
+        }
         else if (c && c->mute == data::Chat::Mute::Unmuted)
             state = "Always notify";
         row(ui, chatName(session, id).c_str(), state, "");

@@ -1120,6 +1120,7 @@ void seedMock(State &st, const data::Session &session) {
         st.exceptionsLoaded[s] = st.exceptionsRequested[s] = true;
     }
     for (const data::Chat &c : session.chats()) {
+        if (c.kind == "Saved") continue;
         int scope = c.kind == "Group" ? 1 : c.kind == "Channel" ? 2 : 0;
         if (c.mute == data::Chat::Mute::Muted || st.exceptions[scope].empty())
             if (st.exceptions[scope].size() < 3)
