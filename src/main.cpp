@@ -67,6 +67,7 @@
 #include "ui/boxes_b.h"
 #include "ui/boxes_c.h"
 #include "ui/calls.h"
+#include "calls/call_controller.h"
 #include "ui/chat_helpers.h"
 #include "ui/completion.h"
 #include "ui/dialogs.h"
@@ -1631,6 +1632,28 @@ telim::info::InfoState g_infoState;
 // IV, export, statistics pages, WebAuthn). Drawn by draw_features()
 // below; opened by the TELIM_DEBUG_* dev overrides in main().
 telim::calls::CallsState g_callsState;
+// Batch 12: the 1:1 call controller (TDLib call flow <-> call engine).
+// Created in main() once g_mock is known; the panel reaches it through
+// telim::calls::callController().
+std::unique_ptr<telim::calls::CallController> g_callCtl;
+
+// Starts a 1:1 call from a chat header / profile / inspector button.
+// Only private chats can be called (in TDLib a private chat's id is the
+// user's id).
+void startCallFromChat(cui_ctx *ui, int64_t chatId, bool video) {
+    const telim::data::Chat *chat = g_session.chat(chatId);
+    if (!chat || chat->kind != "Chat") {
+        cui_toast_ex(ui, "Calls are available in one-on-one chats.", nullptr);
+        return;
+    }
+    if (!g_callCtl) return;
+    std::string err;
+    if (!g_callCtl->startOutgoing(g_callsState.activeCall, chatId,
+                                  chat->title, video, err))
+        cui_toast_ex(ui, err.c_str(), nullptr);
+    else
+        g_callsState.callError.clear();
+}
 telim::webauthn::PasskeyState g_passkeyState;
 telim::inline_bots::InlineBotsState g_inlineBotsState;
 telim::tgw::TgwState g_tgwState;
@@ -2107,7 +2130,10 @@ void applyUpdates(const std::vector<Json> &updates) {
         // Passport/payment responses are matched by @extra in their own
         // senders (applyPassportResponse / applyPaymentResponse) and are
         // not routed here — live flows are untestable in this sandbox.
-        if (telim::calls::applyUpdateCall(g_callsState.activeCall, frame))
+        // Batch 12: the controller owns 1:1 calls (updateCall,
+        // updateNewCallSignalingData, the createCall answer).
+        if (g_callCtl && g_callCtl->handleFrame(g_callsState.activeCall, frame,
+                                                &g_callsState.history))
             continue;
         if (telim::calls::applyUpdateGroupCall(
                 g_callsState.activeGroupCall, frame))
@@ -2711,7 +2737,7 @@ void handleInspectorBatch4(cui_ctx *ui, const fluid::FluidInspectorData &d,
             telim::inspector::openAdd(g_inspector, chat.id);
             break;
         case (int)Tile::Call:
-            cui_toast_ex(ui, "Calls arrive in the P3 track", nullptr);
+            startCallFromChat(ui, chat.id, false);
             break;
         case (int)Tile::Search:
             // Batch 3's Ctrl+F bar, scoped to this chat.
@@ -2771,8 +2797,7 @@ void handleInspectorClicks(cui_ctx *ui, const fluid::FluidInspectorData &d,
         }
     }
     if (d.clickedCall) {
-        // Calls are the P3 track — the action row reports the tap.
-        cui_toast_ex(ui, "Calls arrive in the P3 track", nullptr);
+        startCallFromChat(ui, chat.id, false);
     }
     if (d.clickedManage) {
         // Batch 6: the manage sheet (edit info, permissions, admins,
@@ -6276,16 +6301,16 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         }
     }
     bo.selected = false;  // only the search button shows the open state
-    bo.tooltip = "Voice call (P3)";
+    bo.tooltip = "Voice call";
     if (telim::fluid_assets::icon_button(ui, "phone", CUI_ICON_PHONE,
                                          telim::fluid_assets::dark_theme(ui),
                                          &bo))
-        cui_toast_ex(ui, "Voice calls arrive in P3", nullptr);
-    bo.tooltip = "Video call (P3)";
+        startCallFromChat(ui, chat.id, false);
+    bo.tooltip = "Video call";
     if (telim::fluid_assets::icon_button(ui, "video", CUI_ICON_VIDEO,
                                          telim::fluid_assets::dark_theme(ui),
                                          &bo))
-        cui_toast_ex(ui, "Video calls arrive in P3", nullptr);
+        startCallFromChat(ui, chat.id, true);
     // P2 media: open the chat's active stories. Live mode asks TDLib
     // for the active list first (the response lands in the Session);
     // mock mode opens the seeded stories directly.
@@ -7394,6 +7419,14 @@ void draw_info_panes(cui_ctx *ui) {
 void draw_accounts_panel(cui_ctx *ui);  // defined below (before frame())
 
 void draw_features(cui_ctx *ui) {
+    // Batch 12: advance the call (engine events, timer, mock peer).
+    if (g_callCtl && g_callsState.activeCall.state != telim::calls::CallState::Idle) {
+        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+        g_callCtl->tick(g_callsState.activeCall, ms);
+        cui_request_redraw(ui);  // timer, levels and video keep moving
+    }
     // Calls: panels guard on their own state (Idle / show* flags).
     telim::calls::drawGroupCallTopBar(ui, g_callsState, g_session, g_td,
                                       g_mock);
@@ -8860,9 +8893,59 @@ int main(int argc, char **argv) {
     // call and opens the group panel; TELIM_DEBUG_GROUPCALL=1 opens
     // the group panel only; TELIM_DEBUG_HISTORY=1 opens the
     // calls-history box.
-    if (std::getenv("TELIM_DEBUG_CALL")) {
-        telim::calls::seedMockCalls(g_callsState);
+    // Batch 12: the call controller. Live mode sends through TDLib and
+    // uses the tgcalls engine when this build has it; mock mode plays
+    // the peer locally on the mock engine.
+    g_callCtl = std::make_unique<telim::calls::CallController>(
+        [](const telim::Json &r) -> int64_t {
+            return g_td.available() ? g_td.send(r) : 0;
+        },
+        g_mock);
+    g_callCtl->setHistory(&g_callsState.history);
+    telim::calls::setCallController(g_callCtl.get());
+    // TELIM_DEBUG_CALL=incoming|outgoing|active|video|ended|rating|group
+    // (mock mode; "1" = active) drives the real controller through the
+    // scripted mock peer to that state.
+    if (const char *dc = std::getenv("TELIM_DEBUG_CALL")) {
+        std::string mode = dc;
         telim::calls::seedMockCalls(g_session);
+        auto &c = g_callsState.activeCall;
+        std::string err;
+        int64_t t = 0;
+        auto runUntil = [&](auto pred) {
+            for (int i = 0; i < 400 && !pred(); i++) g_callCtl->tick(c, t += 50);
+        };
+        if (mode == "group") {
+            telim::calls::seedMockCalls(g_callsState);
+            g_callsState.activeCall = telim::calls::Call{};
+            g_callsState.showGroupPanel = true;
+            g_callsState.showTopBar = true;
+        } else if (mode == "incoming") {
+            g_callCtl->mockIncoming(c, -2, "Alice", mode == "incoming-video");
+        } else if (mode == "outgoing") {
+            g_callCtl->startOutgoing(c, -2, "Alice", false, err);
+            g_callCtl->setMockPaused(true);
+        } else {
+            bool video = mode == "video";
+            g_callCtl->startOutgoing(c, -2, "Alice", video, err);
+            runUntil([&] {
+                return c.state == telim::calls::CallState::Ready &&
+                       g_callCtl->engine() &&
+                       g_callCtl->engine()->state() ==
+                           telim::calls::engine::EngineState::Established;
+            });
+            for (int i = 0; i < 6; i++) g_callCtl->tick(c, t += 70);
+            c.startedAt -= 83;  // a call that has been going for a while
+            if (mode == "ended" || mode == "rating") {
+                g_callCtl->tick(c, t += 50);
+                g_callCtl->hangUp(c);
+                runUntil([&] {
+                    return c.state == telim::calls::CallState::Discarded;
+                });
+                if (mode == "ended") c.needRating = false;
+                if (mode == "rating") g_callsState.rating = 3;
+            }
+        }
     }
     if (std::getenv("TELIM_DEBUG_CALLS")) {
         telim::calls::seedMockCalls(g_callsState);

@@ -138,7 +138,7 @@ void testCallBuilders() {
     Json sigReq = telim::calls::buildSendCallSignalingData(7, sig);
     CHECK(typeOf(sigReq) == "sendCallSignalingData");
     CHECK(fieldInt(sigReq, "call_id") == 7);
-    CHECK(fieldStr(sigReq, "data").size() == 4);
+    CHECK(fieldStr(sigReq, "data") == "AQIDBA==");  // base64 (batch 12)
 
     Json disc = telim::calls::buildDiscardCall(7, false, "", 137, true, 0);
     CHECK(typeOf(disc) == "discardCall");
@@ -187,7 +187,15 @@ void testCallUpdateParse() {
     Call c;
     CHECK(telim::calls::applyCallObject(c, pending));
     CHECK(c.id == 7 && c.userId == 42 && c.isVideo && c.isOutgoing);
-    CHECK(c.state == CallState::Ringing);
+    // Batch 12: an OUTGOING pending call does not ring on our side (the
+    // Answer button is only for incoming calls); an incoming one does.
+    CHECK(c.state == CallState::Pending);
+    Json incoming = pending;
+    const_cast<Json *>(incoming.find("is_outgoing"))->boolean = false;
+    Call ci;
+    CHECK(telim::calls::applyCallObject(ci, incoming));
+    CHECK(ci.state == CallState::Ringing);
+    c.state = CallState::Ringing;  // the rest of this test continues as incoming
 
     // Ready with emojis.
     Json ready = makeCallJson("callStateReady");

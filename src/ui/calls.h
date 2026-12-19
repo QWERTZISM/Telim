@@ -551,6 +551,11 @@ public:
     void stop() override {}
 };
 
+class CallController;  // calls/call_controller.h
+// The controller the 1:1 panel acts through (owned by main.cpp).
+void setCallController(CallController *ctl);
+CallController *callController();
+
 // ---------------------------------------------------------------- state
 // Everything the draw functions need, owned by the caller (main.cpp).
 struct CallsState {
@@ -597,6 +602,11 @@ struct CallsState {
     std::string toast;  // one-line status shown at the panel bottom
     int64_t toastUntil = 0;  // unix seconds, 0 = no toast
     ConferenceJoinInfo conferenceJoin;
+    // Batch 12 (1:1 panel): devices card, emoji explanation, last
+    // user-facing error (no engine, permission, camera).
+    bool showDevices = false;
+    bool showEmojiInfo = false;
+    std::string callError;
     // The active media transport. Owned here; nullptr = none attached.
     // Mock mode attaches a LoopbackTransport; live mode attaches a
     // LiveTransport (TODO(P3)) until the real engine lands.

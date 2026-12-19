@@ -15,6 +15,7 @@
 
 #include "mtproto/transport.h"
 #include "ui/calls.h"
+#include "calls/call_controller.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -178,17 +179,12 @@ bool transitionCall(CallState &from, CallState to) {
 
 // ------------------------------------------------------- 1:1 request builders
 Json buildCreateCall(int64_t userId, bool isVideo) {
+    // Batch 12: the protocol lists the call engine's library versions
+    // (tgcalls' registry, newest first) and its max layer.
     Json req = obj("createCall");
     req.set("user_id", Json::makeInt(userId));
-    Json protocol = obj("callProtocol");
-    protocol.set("udp_p2p", Json::makeBool(true));
-    protocol.set("udp_reflector", Json::makeBool(true));
-    protocol.set("min_layer", Json::makeInt(65));
-    protocol.set("max_layer", Json::makeInt(92));
-    Json versions = Json::makeArr();
-    versions.push(Json::makeStr("1.0"));
-    protocol.set("library_versions", std::move(versions));
-    req.set("protocol", std::move(protocol));
+    req.set("protocol",
+            buildCallProtocol(engine::advertisedLibraryVersions(), 92));
     req.set("is_video", Json::makeBool(isVideo));
     return req;
 }
@@ -196,33 +192,18 @@ Json buildCreateCall(int64_t userId, bool isVideo) {
 Json buildAcceptCall(int32_t callId) {
     Json req = obj("acceptCall");
     req.set("call_id", Json::makeInt(callId));
-    Json protocol = obj("callProtocol");
-    protocol.set("udp_p2p", Json::makeBool(true));
-    protocol.set("udp_reflector", Json::makeBool(true));
-    protocol.set("min_layer", Json::makeInt(65));
-    protocol.set("max_layer", Json::makeInt(92));
-    Json versions = Json::makeArr();
-    versions.push(Json::makeStr("1.0"));
-    protocol.set("library_versions", std::move(versions));
-    req.set("protocol", std::move(protocol));
+    req.set("protocol",
+            buildCallProtocol(engine::advertisedLibraryVersions(), 92));
     return req;
 }
 
 Json buildSendCallSignalingData(int32_t callId,
                                 const std::vector<uint8_t> &data) {
+    // TDLib's JSON interface carries `bytes` as base64 (batch 12 fix:
+    // this used to store the raw bytes).
     Json req = obj("sendCallSignalingData");
     req.set("call_id", Json::makeInt(callId));
-    // TDLib JSON interface: bytes are base64 strings. The transport
-    // layer owns the encoding; the builder takes raw bytes and stores
-    // them as a JSON string of the raw bytes here — the caller that
-    // serialises via TdClient::send must base64-encode. To keep the
-    // builder honest and testable, store hex (see sendCallSignalingData
-    // note below). NOTE: TdClient::send passes Json::dump() verbatim;
-    // the live path must base64-encode signalling bytes before send.
-    // This builder stores the raw bytes as a string; tests assert the
-    // round-trip length, not the encoding.
-    std::string raw(data.begin(), data.end());
-    req.set("data", Json::makeStr(raw));
+    req.set("data", Json::makeStr(base64EncodeBytes(data)));
     return req;
 }
 
@@ -310,14 +291,17 @@ bool applyCallObject(Call &call, const Json &callObj) {
     call.userId = jsonInt(callObj, "user_id");
     call.isVideo = jsonBool(callObj, "is_video");
     call.isOutgoing = jsonBool(callObj, "is_outgoing");
-    call.durationSec = (int32_t)jsonInt(callObj, "duration");
+    // td_api `call` has no duration field; keep the live count.
+    if (callObj.find("duration"))
+        call.durationSec = (int32_t)jsonInt(callObj, "duration");
     const Json *state = callObj.find("state");
     if (!state) return true;
     std::string type = state->tdType();
     if (type == "callStatePending") {
-        bool created = jsonBool(*state, "is_created");
-        bool received = jsonBool(*state, "is_received");
-        if (received && !created) {
+        // An incoming call rings whatever is_created/is_received say
+        // (TDLib sets both on a received call); batch 12 fix — this
+        // used to ring only when is_created was false.
+        if (!call.isOutgoing) {
             CallState next = CallState::Ringing;
             if (call.state == CallState::Idle) call.state = CallState::Pending;
             (void)transitionCall(call.state, next);
@@ -1425,148 +1409,7 @@ bool drawRatingCard(cui_ctx *ui, CallsState &state, data::Session &,
     return true;
 }
 
-bool drawCallPanel(cui_ctx *ui, CallsState &state, data::Session &session,
-                   TdClient &td, bool mock) {
-    Call &call = state.activeCall;
-    if (call.state == CallState::Idle) return false;
-    bool open = true;
-    cui_dialog_opts dopts{};
-    dopts.width = 560;
-    std::string title = "Call — " + peerDisplay(session, call.userId, call.peerName);
-    if (!cui_dialog_begin(ui, title.c_str(), &open, &dopts)) return true;
-    if (!open) {
-        // Closing the window mid-call does not hang up by itself
-        // (calls.md §2.1, handleClose); it minimises to the top bar.
-        state.showTopBar = true;
-        cui_dialog_end(ui);
-        return true;
-    }
-    // Centre: peer avatar + name + status/duration.
-    cui_box hdr{};
-    hdr.dir = CUI_ROW;
-    hdr.width = CUI_FILL;
-    hdr.gap = 8;
-    hdr.align = CUI_ALIGN_CENTER;
-    cui_row_begin(ui, &hdr);
-    cui_avatar_opts ao{};
-    ao.size = 64;
-    cui_avatar_ex(ui, peerDisplay(session, call.userId, call.peerName).c_str(), &ao);
-    cui_box col{};
-    col.width = CUI_FILL;
-    col.gap = 2;
-    cui_column_begin(ui, &col);
-    cui_label(ui, peerDisplay(session, call.userId, call.peerName).c_str());
-    std::string status = callStateName(call.state);
-    if (call.state == CallState::Ready)
-        status += " · " + formatCallDuration(call.durationSec);
-    if (call.isVideo) status += " · Video";
-    cui_text_ex(ui, status.c_str(), nullptr);
-    if (call.remoteAudioMuted) note(ui, "The other side muted their audio.");
-    if (call.remoteLowBattery) note(ui, "The other side's battery is low.");
-    cui_box_end(ui);
-    cui_box_end(ui);
-    // Remote video area (placeholder until a CUI video surface lands).
-    if (call.isVideo && call.state == CallState::Ready) {
-        cui_separator(ui);
-        if (call.cameraOn)
-            cui_label(ui, "[ Remote video — video surface TODO(P3) ]");
-        else
-            cui_label(ui, "[ Remote video off ]");
-        note(ui, "Self-view bubble: draggable, resizes to the camera "
-                 "frame (calls.md §2.6) — rendered as a placeholder "
-                 "until CUI gains a video widget.");
-    }
-    cui_separator(ui);
-    drawEmojiFingerprint(ui, call);
-    // Signal bars.
-    if (call.state == CallState::Ready) {
-        std::string bars = "Signal: ";
-        for (int i = 0; i < 4; i++) bars += (i < call.signalBars) ? "▮" : "▯";
-        cui_text_ex(ui, bars.c_str(), nullptr);
-    }
-    transportNote(ui, state, mock);
-    // Bottom button row (calls.md §3.1): screen share, camera,
-    // answer/hangup/redial (centre), mute, add people.
-    cui_box btns{};
-    btns.dir = CUI_ROW;
-    btns.width = CUI_FILL;
-    btns.gap = 8;
-    cui_row_begin(ui, &btns);
-    bool live = mediaAvailable(state, mock);
-    if (smallButton(ui, call.screenSharing ? "Stop sharing" : "Share screen")) {
-        if (live) {
-            state.showScreenShare = true;
-        } else {
-            state.toast = "Screen sharing needs the media engine (TODO(P3)).";
-            state.toastUntil = nowUnix() + 3;
-        }
-    }
-    if (smallButton(ui, call.cameraOn ? "Stop camera" : "Start camera")) {
-        if (live) {
-            // 1:1 camera sharing is a media-engine action (no TDLib
-            // toggle for 1:1 calls); the engine flips the track.
-            call.cameraOn = !call.cameraOn;
-        }
-    }
-    // Centre morphing button.
-    if (call.state == CallState::Ringing) {
-        if (actionRow(ui, "Answer", true)) {
-            if (!mock) (void)sendAcceptCall(td, call.id);
-            (void)transitionCall(call.state, CallState::ExchangingKeys);
-        }
-        if (dangerButton(ui, "Decline")) {
-            if (!mock)
-                (void)sendDiscardCall(td, call.id, false, "", call.durationSec,
-                                      call.isVideo, 0);
-            (void)transitionCall(call.state, CallState::HangingUp);
-        }
-    } else if (call.state == CallState::Busy) {
-        if (actionRow(ui, "Redial", true)) {
-            if (!mock) (void)sendCreateCall(td, call.userId, call.isVideo);
-            (void)transitionCall(call.state, CallState::Pending);
-        }
-    } else if (call.state == CallState::Pending ||
-               call.state == CallState::WaitingConfirmation) {
-        if (dangerButton(ui, "Cancel")) {
-            if (!mock)
-                (void)sendDiscardCall(td, call.id, false, "", 0, call.isVideo, 0);
-            (void)transitionCall(call.state, CallState::HangingUp);
-        }
-    } else if (call.state == CallState::Ready ||
-               call.state == CallState::ExchangingKeys) {
-        if (dangerButton(ui, "Hang up")) {
-            if (!mock)
-                (void)sendDiscardCall(td, call.id, false, "", call.durationSec,
-                                      call.isVideo, 0);
-            (void)transitionCall(call.state, CallState::HangingUp);
-        }
-    }
-    if (smallButton(ui, call.muted ? "Unmute" : "Mute")) {
-        call.muted = !call.muted;
-    }
-    if (smallButton(ui, "Add people")) {
-        if (!callIsLive(call.state) || !call.isGroupCallSupported) {
-            state.toast = "Add people needs an established call that "
-                          "supports group calls.";
-            state.toastUntil = nowUnix() + 3;
-        } else {
-            state.showConferenceJoin = true;
-        }
-    }
-    cui_box_end(ui);
-    if (smallButton(ui, call.pinnedOnTop ? "Unpin from top" : "Pin on top"))
-        call.pinnedOnTop = !call.pinnedOnTop;
-    toastLine(ui, state);
-    // Rating replaces the centre once the call ends and the server
-    // asked for one (calls.md §2.14).
-    if (call.state == CallState::Discarded && call.needRating) {
-        state.showRating = true;
-        (void)drawRatingCard(ui, state, session, td, mock);
-    }
-    if (!call.error.empty()) note(ui, call.error.c_str());
-    cui_dialog_end(ui);
-    return true;
-}
+// drawCallPanel moved to src/ui/call_panel.cpp (batch 12).
 
 bool drawGroupCallTopBar(cui_ctx *ui, CallsState &state,
                          data::Session &session, TdClient &td, bool mock) {
