@@ -5,6 +5,7 @@
 #include <cui/cui_icons.h>
 
 #include "ui/fluid_assets.h"
+#include "ui/i18n.h"
 
 namespace telim::menu {
 
@@ -147,52 +148,52 @@ Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx) {
     // presets as a submenu).
     if (chat.mute == data::Chat::Mute::Muted)
         menu.items.push_back(
-            item("Unmute", MenuAction::kUnmute, CUI_ICON_VOLUME_2, true,
+            item(i18n::trc("telim_menu_unmute"), MenuAction::kUnmute, CUI_ICON_VOLUME_2, true,
                  false, "volume"));
     else
-        menu.items.push_back(item("Mute…", MenuAction::kMuteCustom,
+        menu.items.push_back(item(i18n::trc("telim_menu_mute"), MenuAction::kMuteCustom,
                                   CUI_ICON_VOLUME_X, true, false, "mute"));
     // Mark as read / Mark as unread flip with the unread state
     // (toggleChatIsMarkedAsUnread for the latter).
     if (rights.canMarkRead)
-        menu.items.push_back(item("Mark as read", MenuAction::kMarkRead,
+        menu.items.push_back(item(i18n::trc("lng_context_mark_read"), MenuAction::kMarkRead,
                                   CUI_ICON_CHECK_CHECK, true, false,
                                   "check-double"));
     else
-        menu.items.push_back(item("Mark as unread", MenuAction::kMarkUnread,
+        menu.items.push_back(item(i18n::trc("lng_context_mark_unread"), MenuAction::kMarkUnread,
                                   CUI_ICON_MAIL, true, false,
                                   "mark-unread"));
     // Pin/Unpin flips with the pinned flag; pinned chats can be moved
     // within the pinned block (setPinnedChats).
     if (chat.pinned) {
-        menu.items.push_back(item("Unpin", MenuAction::kUnpin, CUI_ICON_MAP_PIN,
+        menu.items.push_back(item(i18n::trc("lng_context_unpin_from_top"), MenuAction::kUnpin, CUI_ICON_MAP_PIN,
                                   true, false, "unpin"));
         if (ctx.canMovePinnedUp)
-            menu.items.push_back(item("Move up", MenuAction::kMovePinnedUp,
+            menu.items.push_back(item(i18n::trc("telim_menu_move_up"), MenuAction::kMovePinnedUp,
                                       CUI_ICON_ARROW_UP, true, false,
                                       "chevron-up"));
         if (ctx.canMovePinnedDown)
-            menu.items.push_back(item("Move down",
+            menu.items.push_back(item(i18n::trc("telim_menu_move_down"),
                                       MenuAction::kMovePinnedDown,
                                       CUI_ICON_ARROW_DOWN, true, false,
                                       "chevron-down"));
     } else {
-        menu.items.push_back(item("Pin", MenuAction::kPin, CUI_ICON_MAP_PIN,
+        menu.items.push_back(item(i18n::trc("lng_context_pin_to_top"), MenuAction::kPin, CUI_ICON_MAP_PIN,
                                   true, false, "pin"));
     }
     // Archive / Unarchive: addChatToList (chatListArchive / chatListMain).
     if (rights.canArchive)
-        menu.items.push_back(item("Archive", MenuAction::kArchive,
+        menu.items.push_back(item(i18n::trc("lng_archived_add"), MenuAction::kArchive,
                                   CUI_ICON_ARCHIVE, true, false, "archive"));
     if (rights.canUnarchive)
-        menu.items.push_back(item("Unarchive", MenuAction::kUnarchive,
+        menu.items.push_back(item(i18n::trc("lng_archived_remove"), MenuAction::kUnarchive,
                                   CUI_ICON_ARCHIVE, true, false,
                                   "archive"));
     // Report photo (boxes tail-A): only when TDLib says the chat can
     // be reported and it has a photo (reportChatPhoto td_api.tl:17713
     // requires chat.can_be_reported; full-photo id from PeerFull).
     if (chat.canBeReported && chat.hasPhoto)
-        menu.items.push_back(item("Report photo", MenuAction::kReportPhoto,
+        menu.items.push_back(item(i18n::trc("telim_menu_report_photo"), MenuAction::kReportPhoto,
                                   CUI_ICON_FLAG, true, false, "flag"));
     // Destructive group, after a separator. Each row opens a Fluid
     // confirmation (chat_actions.h); nothing is deleted from here.
@@ -201,27 +202,27 @@ Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx) {
                      chat.isSecret();
     if (anyDanger) menu.items.push_back(MenuItem{});  // separator
     if (rights.canClearHistory)
-        menu.items.push_back(item("Clear history…", MenuAction::kClearHistory,
+        menu.items.push_back(item(i18n::trc("telim_menu_clear_history"), MenuAction::kClearHistory,
                                   CUI_ICON_TRASH_2, true, true,
                                   "clear-history"));
     if (rights.canDeleteChat)
-        menu.items.push_back(item("Delete chat…", MenuAction::kDeleteChat,
+        menu.items.push_back(item(i18n::trc("telim_menu_delete_chat"), MenuAction::kDeleteChat,
                                   CUI_ICON_TRASH_2, true, true, "delete"));
     if (rights.canLeave)
-        menu.items.push_back(item(chat.kind == "Channel" ? "Leave channel…"
-                                                         : "Leave group…",
+        menu.items.push_back(item(chat.kind == "Channel" ? i18n::trc("telim_menu_leave_channel")
+                                                         : i18n::trc("telim_menu_leave_group"),
                                   MenuAction::kLeaveChat, CUI_ICON_LOG_OUT,
                                   true, true, "logout"));
     if (rights.canDeleteForEveryone)
-        menu.items.push_back(item(chat.kind == "Channel" ? "Delete channel…"
-                                                         : "Delete group…",
+        menu.items.push_back(item(chat.kind == "Channel" ? i18n::trc("telim_menu_delete_channel")
+                                                         : i18n::trc("telim_menu_delete_group"),
                                   MenuAction::kDeleteForEveryone,
                                   CUI_ICON_TRASH_2, true, true, "delete"));
     // Secret chats (TDLib-only): closeSecretChat ends the encrypted
     // chat (td_api.tl:17132). Destructive: the chat and its messages
     // are gone on this device.
     if (chat.isSecret())
-        menu.items.push_back(item("Close secret chat",
+        menu.items.push_back(item(i18n::trc("telim_menu_close_secret"),
                                   MenuAction::kCloseSecretChat,
                                   CUI_ICON_TRASH_2, true, true));
     return menu;
@@ -229,11 +230,11 @@ Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx) {
 
 Menu messageContextMenu(const data::Message &msg, bool mine) {
     Menu menu;
-    menu.items.push_back(item("Reply", MenuAction::kReply, CUI_ICON_UNDO_2,
+    menu.items.push_back(item(i18n::trc("lng_context_reply_msg"), MenuAction::kReply, CUI_ICON_UNDO_2,
                               true, false, "reply"));
-    menu.items.push_back(item("Forward", MenuAction::kForward,
+    menu.items.push_back(item(i18n::trc("lng_context_forward_msg"), MenuAction::kForward,
                               CUI_ICON_SKIP_FORWARD, true, false, "forward"));
-    MenuItem copy = item("Copy text", MenuAction::kCopy, CUI_ICON_COPY, true,
+    MenuItem copy = item(i18n::trc("lng_context_copy_text"), MenuAction::kCopy, CUI_ICON_COPY, true,
                          false, "copy");
     copy.enabled = !msg.text.empty();
     menu.items.push_back(copy);
@@ -241,7 +242,7 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     // rights for others' messages depend on chat admin rights, which
     // the model does not carry — the item is omitted, not faked.)
     if (mine)
-        menu.items.push_back(item("Edit", MenuAction::kEdit, CUI_ICON_PENCIL,
+        menu.items.push_back(item(i18n::trc("lng_context_edit_msg"), MenuAction::kEdit, CUI_ICON_PENCIL,
                                   true, false, "edit"));
     // Delete is always offered; the caller decides revoke vs
     // delete-for-self from the chat type and the user's rights.
@@ -249,9 +250,9 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     // in groups/channels — Telim does not model per-chat admin rights
     // yet, so main.cpp must confirm (and, for others' messages, only
     // offer delete-for-all when the user is known to be an admin).
-    menu.items.push_back(item("Delete", MenuAction::kDelete, CUI_ICON_TRASH_2,
+    menu.items.push_back(item(i18n::trc("lng_context_delete_msg"), MenuAction::kDelete, CUI_ICON_TRASH_2,
                               true, true, "delete"));
-    menu.items.push_back(item("React", MenuAction::kReact, CUI_ICON_HEART,
+    menu.items.push_back(item(i18n::trc("telim_menu_react"), MenuAction::kReact, CUI_ICON_HEART,
                               true, false, "reaction-heart"));
     // Pin / Unpin (boxes-A): the label flips with the message's pinned
     // state (td_api.tl:7232 `message.is_pinned`, updateMessageIsPinned
@@ -259,24 +260,24 @@ Menu messageContextMenu(const data::Message &msg, bool mine) {
     // :15305). Previously the menu offered "Pin" only — the model
     // carried no per-message pinned state, so unpinning was deferred.
     if (msg.isPinned) {
-        menu.items.push_back(item("Unpin message", MenuAction::kUnpinMessage,
+        menu.items.push_back(item(i18n::trc("lng_context_unpin_msg"), MenuAction::kUnpinMessage,
                                   CUI_ICON_MAP_PIN, true, false, "pin"));
         // Unpin all (boxes tail-A): unpinAllChatMessages, confirm box.
-        menu.items.push_back(item("Unpin all messages",
+        menu.items.push_back(item(i18n::trc("telim_menu_unpin_all"),
                                   MenuAction::kUnpinAllMessages,
                                   CUI_ICON_MAP_PIN, true, false, "unpin"));
     }
     else
-        menu.items.push_back(item("Pin message", MenuAction::kPinMessage,
+        menu.items.push_back(item(i18n::trc("lng_context_pin_msg"), MenuAction::kPinMessage,
                                   CUI_ICON_MAP_PIN, true, false, "pin"));
     // Report this message (boxes-A report box: multi-step reportChat
     // flow; reasons come from the server, never a local list).
-    menu.items.push_back(item("Report", MenuAction::kReportMessage,
+    menu.items.push_back(item(i18n::trc("lng_context_report_msg"), MenuAction::kReportMessage,
                               CUI_ICON_FLAG, true, false, "flag"));
     // Translate this message (boxes_b.cpp: the dialog shows the
     // original above the translation; translateMessageText is the
     // TDLib call, td_api.tl:13699). Text messages only.
-    MenuItem translate = item("Translate", MenuAction::kTranslate,
+    MenuItem translate = item(i18n::trc("lng_context_translate"), MenuAction::kTranslate,
                               CUI_ICON_GLOBE, true, false,
                               "languages");
     translate.enabled = !msg.text.empty();
@@ -294,9 +295,9 @@ Menu messageContextMenu(const data::Message &msg, bool mine,
             at = i + 1;
     std::vector<MenuItem> extra;
     if (canCopyLink)
-        extra.push_back(item("Copy message link", MenuAction::kCopyLink,
+        extra.push_back(item(i18n::trc("lng_context_copy_message_link"), MenuAction::kCopyLink,
                              CUI_ICON_LINK, true, false, nullptr));
-    extra.push_back(item("Select", MenuAction::kSelect, CUI_ICON_CIRCLE_CHECK,
+    extra.push_back(item(i18n::trc("lng_context_select_msg"), MenuAction::kSelect, CUI_ICON_CIRCLE_CHECK,
                          true, false, nullptr));
     menu.items.insert(menu.items.begin() + (long)at, extra.begin(),
                       extra.end());
@@ -307,7 +308,7 @@ Menu messageContextMenu(const data::Message &msg, bool mine,
         for (size_t i = 0; i < menu.items.size(); i++)
             if (menu.items[i].action == static_cast<int>(MenuAction::kReply)) r = i + 1;
         menu.items.insert(menu.items.begin() + (long)r,
-                          item(msg.isChannelPost ? "View comments" : "View replies",
+                          item(msg.isChannelPost ? i18n::trc("telim_menu_view_comments") : i18n::trc("telim_menu_view_replies"),
                                MenuAction::kViewReplies, CUI_ICON_MESSAGE_SQUARE,
                                true, false, nullptr));
     }
@@ -315,14 +316,14 @@ Menu messageContextMenu(const data::Message &msg, bool mine,
         bool voted = false;
         for (const auto &o : msg.poll.options) voted = voted || o.chosen;
         if (voted && !msg.poll.closed && !msg.poll.quiz && msg.poll.revoting)
-            menu.items.push_back(item("Retract vote", MenuAction::kRetractVote,
+            menu.items.push_back(item(i18n::trc("telim_menu_retract_vote"), MenuAction::kRetractVote,
                                       CUI_ICON_UNDO_2, true, false, nullptr));
         if (!msg.poll.anonymous && msg.poll.totalVoters > 0 &&
             (voted || msg.poll.closed))
-            menu.items.push_back(item("View results", MenuAction::kPollResults,
+            menu.items.push_back(item(i18n::trc("telim_menu_view_results"), MenuAction::kPollResults,
                                       CUI_ICON_CHART_BAR, true, false, nullptr));
         if (mine && !msg.poll.closed && !msg.scheduled && msg.id > 0)
-            menu.items.push_back(item(msg.poll.quiz ? "Stop quiz" : "Stop poll",
+            menu.items.push_back(item(msg.poll.quiz ? i18n::trc("telim_menu_stop_quiz") : i18n::trc("telim_menu_stop_poll"),
                                       MenuAction::kStopPoll, CUI_ICON_CIRCLE_X,
                                       true, true, nullptr));
     }
@@ -335,10 +336,10 @@ Menu muteDurationMenu(bool muted) {
     // offers preset durations and a custom duration. The 8-hour default
     // (kMuteDurSecondsDefault = 8 * 3600) is the first preset.
     if (muted) {
-        menu.items.push_back(item("Unmute", MenuAction::kUnmuteAction,
+        menu.items.push_back(item(i18n::trc("telim_menu_unmute"), MenuAction::kUnmuteAction,
                                   CUI_ICON_VOLUME_2, true, false, "volume"));
     } else {
-        menu.items.push_back(item("Mute forever", MenuAction::kMuteForever,
+        menu.items.push_back(item(i18n::trc("telim_menu_mute_forever"), MenuAction::kMuteForever,
                                   CUI_ICON_VOLUME_X, true, false, "mute"));
         menu.items.push_back(item("Mute for 1 hour", MenuAction::kMute1Hour,
                                   CUI_ICON_CLOCK, true, false, "clock"));
@@ -346,7 +347,7 @@ Menu muteDurationMenu(bool muted) {
                                   CUI_ICON_CLOCK, true, false, "clock"));
         menu.items.push_back(item("Mute for 2 days", MenuAction::kMute2Days,
                                   CUI_ICON_CLOCK, true, false, "clock"));
-        menu.items.push_back(item("Custom duration…", MenuAction::kMuteCustom,
+        menu.items.push_back(item(i18n::trc("telim_menu_custom_duration"), MenuAction::kMuteCustom,
                                   CUI_ICON_CLOCK, true, false, "clock"));
     }
     return menu;
@@ -357,13 +358,13 @@ Menu sendOptionsMenu(bool canSchedule, bool canSendWhenOnline) {
     // menu.md §3 rows 1-3 (FillSendMenu): silent send, schedule, send
     // when online (only for Type::ScheduledToUser — the flag stands in
     // for that here).
-    menu.items.push_back(item("Send silently", MenuAction::kSendSilent,
+    menu.items.push_back(item(i18n::trc("lng_send_silent_message"), MenuAction::kSendSilent,
                               CUI_ICON_BELL, true, false, "bell"));
-    MenuItem schedule = item("Schedule message", MenuAction::kSchedule,
+    MenuItem schedule = item(i18n::trc("lng_schedule_message"), MenuAction::kSchedule,
                              CUI_ICON_CLOCK, true, false, "schedule");
     schedule.enabled = canSchedule;
     menu.items.push_back(schedule);
-    MenuItem online = item("Send when online", MenuAction::kSendWhenOnline,
+    MenuItem online = item(i18n::trc("telim_send_when_online"), MenuAction::kSendWhenOnline,
                            CUI_ICON_CLOCK, true, false, "clock");
     online.enabled = canSendWhenOnline;
     menu.items.push_back(online);

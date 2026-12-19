@@ -1,5 +1,6 @@
 // Telim — composer logic (batch 3). See composer.h.
 #include "ui/composer.h"
+#include "ui/i18n.h"
 
 #include <algorithm>
 #include <cctype>
@@ -293,8 +294,8 @@ Availability availability(const Rights &r, double nowSec) {
     bool admin = r.member == Member::Admin || r.member == Member::Creator;
     if (r.member == Member::Banned) {
         a.block = Block::Banned;
-        a.text = isChannel ? "You were removed from this channel"
-                           : "You were removed from this group";
+        a.text = isChannel ? i18n::tr("telim_removed_channel")
+                           : i18n::tr("telim_removed_group");
         return a;
     }
     if (isChannel) {
@@ -316,7 +317,7 @@ Availability availability(const Rights &r, double nowSec) {
     if (isGroup && r.member == Member::Left) {
         a.block = Block::JoinGroup;
         a.action = "Join";
-        a.text = "You left this group";
+        a.text = i18n::tr("telim_left_group");
         return a;
     }
     if (r.member == Member::Restricted && !r.memberCanSendBasic) {
@@ -333,7 +334,7 @@ Availability availability(const Rights &r, double nowSec) {
     }
     if (isGroup && !admin && !r.canSendBasic) {
         a.block = Block::NoRights;
-        a.text = "Only admins can send messages in this group";
+        a.text = i18n::tr("telim_admins_only");
         return a;
     }
     if (isGroup && !admin && r.slowModeDelay > 0 &&

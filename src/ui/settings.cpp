@@ -15,6 +15,7 @@
 #include <cui/cui_app.h>
 
 #include "api/managers.h"
+#include "ui/i18n.h"
 #include "data/profile.h"
 #include "media/notify_sound.h"
 #include "media/ocr.h"
@@ -167,6 +168,14 @@ std::vector<SettingsEntry> buildSettingsIndex() {
          "Settings › Interface scale"},
         {"main/language", "Language", "locale translation", "main",
          "Settings › Language"},
+        // Batch 11: the Language screen.
+        {"language/list", "Interface language",
+         "locale translation rtl persian farsi arabic russian language pack",
+         "language", "Settings › Language"},
+        {"language/translate-button", "Show Translate Button",
+         "translation translate bar", "language", "Settings › Language"},
+        {"language/persian-digits", "Persian digits", "numbers farsi locale",
+         "language", "Settings › Language"},
         {"main/wallpaper", "Wallpaper", "chat background image flow orbit doodle mesh",
          "main", "Settings › Wallpaper"},
         {"main/premium", "Telegram Premium", "subscription features",
@@ -407,45 +416,48 @@ const char *screenId(Screen s) {
         case Screen::Proxy: return "proxy";
         case Screen::FolderEdit: return "folder-edit";
         case Screen::NotifyExceptions: return "notify-exceptions";
+        case Screen::Language: return "language";
     }
     return "main";
 }
 
 const char *screenTitle(Screen s) {
+    // Batch 11: titles come from the string table (English built in).
     switch (s) {
-        case Screen::Main: return "Settings";
-        case Screen::AccountInfo: return "My Account";
-        case Screen::Chat: return "Chat Settings";
-        case Screen::Stickers: return "Stickers and Emoji";
-        case Screen::Notifications: return "Notifications";
-        case Screen::NotificationsType: return "Notifications";
-        case Screen::Privacy: return "Privacy and Security";
-        case Screen::CloudPassword: return "Two-step verification";
-        case Screen::Passcode: return "Passcode lock";
-        case Screen::Passkeys: return "Passkeys";
-        case Screen::Sessions: return "Active sessions";
-        case Screen::Blocked: return "Blocked users";
-        case Screen::Websites: return "Logged-in websites";
-        case Screen::DataStorage: return "Advanced";
-        case Screen::LocalStorage: return "Manage local storage";
-        case Screen::Folders: return "Chat Folders";
-        case Screen::Calls: return "Devices";
-        case Screen::Business: return "Business";
-        case Screen::Credits: return "Credits";
-        case Screen::Shortcuts: return "Keyboard shortcuts";
-        case Screen::Experimental: return "Experimental";
-        case Screen::GlobalTtl: return "Auto-delete messages";
-        case Screen::Dictation: return "Dictation";
-        case Screen::Premium: return "Telegram Premium";
-        case Screen::PowerSaving: return "Power saving";
-        case Screen::News: return "News interests";
-        case Screen::Appearance: return "Appearance";
-        case Screen::AutoDownload: return "Automatic media download";
-        case Screen::Proxy: return "Proxy";
-        case Screen::FolderEdit: return "Edit folder";
-        case Screen::NotifyExceptions: return "Exceptions";
+        case Screen::Main: return i18n::trc("lng_menu_settings");
+        case Screen::AccountInfo: return i18n::trc("telim_title_my_account");
+        case Screen::Chat: return i18n::trc("lng_settings_section_chat_settings");
+        case Screen::Stickers: return i18n::trc("telim_title_stickers");
+        case Screen::Notifications: return i18n::trc("lng_settings_section_notify");
+        case Screen::NotificationsType: return i18n::trc("lng_settings_section_notify");
+        case Screen::Privacy: return i18n::trc("lng_settings_section_privacy");
+        case Screen::CloudPassword: return i18n::trc("telim_title_cloud_password");
+        case Screen::Passcode: return i18n::trc("telim_title_passcode");
+        case Screen::Passkeys: return i18n::trc("telim_title_passkeys");
+        case Screen::Sessions: return i18n::trc("telim_title_sessions");
+        case Screen::Blocked: return i18n::trc("telim_title_blocked");
+        case Screen::Websites: return i18n::trc("telim_title_websites");
+        case Screen::DataStorage: return i18n::trc("lng_settings_advanced");
+        case Screen::LocalStorage: return i18n::trc("telim_title_local_storage");
+        case Screen::Folders: return i18n::trc("lng_settings_section_filters");
+        case Screen::Calls: return i18n::trc("lng_settings_section_devices");
+        case Screen::Business: return i18n::trc("telim_title_business");
+        case Screen::Credits: return i18n::trc("telim_title_credits");
+        case Screen::Shortcuts: return i18n::trc("telim_title_shortcuts");
+        case Screen::Experimental: return i18n::trc("telim_title_experimental");
+        case Screen::GlobalTtl: return i18n::trc("telim_title_ttl");
+        case Screen::Dictation: return i18n::trc("telim_title_dictation");
+        case Screen::Premium: return i18n::trc("telim_title_premium");
+        case Screen::PowerSaving: return i18n::trc("telim_title_power");
+        case Screen::News: return i18n::trc("telim_title_news");
+        case Screen::Appearance: return i18n::trc("telim_section_appearance");
+        case Screen::AutoDownload: return i18n::trc("telim_title_autodl");
+        case Screen::Proxy: return i18n::trc("telim_title_proxy");
+        case Screen::FolderEdit: return i18n::trc("telim_title_folder_edit");
+        case Screen::NotifyExceptions: return i18n::trc("telim_title_exceptions");
+        case Screen::Language: return i18n::trc("lng_settings_language");
     }
-    return "Settings";
+    return i18n::trc("lng_menu_settings");
 }
 
 Screen screenFromId(const std::string &id) {
@@ -480,6 +492,7 @@ Screen screenFromId(const std::string &id) {
     if (id == "premium") return Screen::Premium;
     if (id == "powersaving") return Screen::PowerSaving;
     if (id == "news") return Screen::News;
+    if (id == "language" || id == "languages") return Screen::Language;
     return Screen::Main;
 }
 
@@ -522,9 +535,6 @@ using telim::settings::Store;
 
 const char *const kScaleItems[] = {"Auto", "75%", "100%", "125%", "150%",
                                    "175%", "200%"};
-const char *const kLanguages[] = {"English", "Persian (Farsi)", "Russian",
-                                  "German", "French", "Spanish", "Arabic",
-                                  "Turkish", "Ukrainian", "Italian"};
 
 int scaleToIndex(const std::string &scale) {
     if (scale == "auto") return 0;
@@ -549,49 +559,53 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
               const std::string &accountName, const std::string &hl) {
     (void)session;
     // Cover: avatar initial, name, phone/username.
-    cui_heading(ui, accountName.empty() ? "Account" : accountName.c_str(), 2);
-    note(ui, mock ? "@demo — mock account (no live connection)"
-                  : "Signed in");
+    cui_heading(ui, accountName.empty() ? i18n::trc("telim_account") : accountName.c_str(), 2);
+    note(ui, mock ? i18n::trc("telim_mock_account") : i18n::trc("telim_signed_in"));
     cui_separator(ui);
 
-    sectionTitle(ui, "General");
-    if (navRow(ui, "Edit profile", "", hl, "main/edit-profile"))
+    sectionTitle(ui, i18n::trc("telim_section_general"));
+    if (navRow(ui, i18n::trc("lng_settings_edit_profile"), "", hl, "main/edit-profile"))
         openScreen(st, Screen::AccountInfo);
     // TRAP (settings.md §7): Main → "Devices" opens the Calls screen,
     // NOT Sessions. Sessions live under Privacy & Security.
-    if (navRow(ui, "Devices", "Calls, audio, camera", hl, "main/devices"))
+    if (navRow(ui, i18n::trc("lng_settings_section_devices"), i18n::trc("telim_devices_detail"), hl,
+               "main/devices"))
         openScreen(st, Screen::Calls);
-    if (navRow(ui, "Notifications", "", hl, "main/notifications"))
+    if (navRow(ui, i18n::trc("lng_settings_section_notify"), "", hl, "main/notifications"))
         openScreen(st, Screen::Notifications);
-    if (navRow(ui, "Privacy and Security", "", hl, "main/privacy"))
+    if (navRow(ui, i18n::trc("lng_settings_section_privacy"), "", hl, "main/privacy"))
         openScreen(st, Screen::Privacy);
-    if (navRow(ui, "Chat Settings", "", hl, "main/chat"))
+    if (navRow(ui, i18n::trc("lng_settings_section_chat_settings"), "", hl, "main/chat"))
         openScreen(st, Screen::Chat);
     if (!session.folders().empty()) {
-        if (navRow(ui, "Chat Folders", "", hl, "main/folders"))
+        if (navRow(ui, i18n::trc("lng_settings_section_filters"), "", hl, "main/folders"))
             openScreen(st, Screen::Folders);
     } else {
-        if (navRow(ui, "Chat Folders", "", hl, "main/folders"))
+        if (navRow(ui, i18n::trc("lng_settings_section_filters"), "", hl, "main/folders"))
             openScreen(st, Screen::Folders);
     }
-    if (navRow(ui, "Advanced", "Data and storage", hl, "main/advanced"))
+    if (navRow(ui, i18n::trc("lng_settings_advanced"), i18n::trc("telim_advanced_detail"), hl,
+               "main/advanced"))
         openScreen(st, Screen::DataStorage);
 
     cui_separator(ui);
-    sectionTitle(ui, "Appearance");
-    if (navRow(ui, "Appearance", "Theme, text size, chat background", hl,
+    sectionTitle(ui, i18n::trc("telim_section_appearance"));
+    if (navRow(ui, i18n::trc("telim_section_appearance"), i18n::trc("telim_appearance_detail"), hl,
                "main/appearance"))
         openScreen(st, Screen::Appearance);
     int scaleIdx = scaleToIndex(store.interfaceScale());
     if (cui_select_ex(ui, "main-scale", kScaleItems, 7, &scaleIdx, nullptr))
         store.setInterfaceScale(indexToScale(scaleIdx));
-    note(ui, "Interface scale — a restart is needed to apply a new scale.");
-    int langIdx = 0;
-    for (int i = 0; i < 10; i++)
-        if (store.language() == kLanguages[i]) langIdx = i;
-    if (cui_select_ex(ui, "main-language", kLanguages, 10, &langIdx,
-                      nullptr))
-        store.setLanguage(kLanguages[langIdx]);
+    note(ui, i18n::trc("telim_scale_note"));
+    // Batch 11: the interface language has its own screen (official
+    // languages, search, live switch); the row shows the current one.
+    {
+        const i18n::Pack &cur = i18n::current();
+        std::string curName = cur.nativeName.empty() ? "English" : cur.nativeName;
+        if (navRow(ui, i18n::trc("lng_settings_language"), curName.c_str(), hl,
+                   "main/language"))
+            openScreen(st, Screen::Language);
+    }
     // Batch 10: message translation (translate bar, Translate in the
     // message menu). Local settings: translate-to language, the bar
     // switch and the don't-translate list (comma-separated codes).
@@ -609,8 +623,8 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
         for (size_t i = 0; i < langs.size(); i++)
             if (langs[i] == to) toIdx = (int)i;
         bool bar = store.get("translate_bar", "1") != "0";
-        if (toggleRow(ui, "Translate chats", &bar,
-                      "Offer to translate chats in other languages", hl, "main/language")) {
+        if (toggleRow(ui, i18n::trc("telim_translate_chats"), &bar,
+                      i18n::trc("telim_translate_chats_desc"), hl, "main/language")) {
             store.set("translate_bar", bar ? "1" : "0");
             store.save();
         }
@@ -619,7 +633,7 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
             store.set("translate_to", langs[(size_t)toIdx]);
             store.save();
         }
-        note(ui, "Translate to \xE2\x80\x94 the language messages are translated into.");
+        note(ui, i18n::trc("telim_translate_to_note"));
         static bool dntOpen = false;
         std::string skip = store.get("translate_skip", "");
         std::string skipLabel;
@@ -633,7 +647,8 @@ void drawMain(cui_ctx *ui, SettingsUiState &st, Session &session,
                 skipLabel += n.empty() ? code : n;
             }
         }
-        if (navRow(ui, "Do not translate", skipLabel.empty() ? "None" : skipLabel.c_str(), hl,
+        if (navRow(ui, i18n::trc("telim_do_not_translate"),
+                   skipLabel.empty() ? i18n::trc("telim_none") : skipLabel.c_str(), hl,
                    "main/language"))
             dntOpen = true;
         if (dntOpen) {
@@ -2697,6 +2712,81 @@ void drawNews(cui_ctx *ui, SettingsUiState &st, Session &session,
     (void)cui_empty_state_ex(ui, "News is not available yet", &eo);
 }
 
+// --- Language (batch 11) ------------------------------------------------
+// Settings › Language per the Fluid kit: translate-button switch linking
+// to the translation settings, search, then the official languages with
+// native names and a check on the current one. Switching applies live:
+// tr() reads the current pack every frame. In mock mode only the bundled
+// packs (English, Persian, Russian) switch; others say they need a
+// connection. In live mode the cloud pack is fetched (TDLib).
+void drawLanguage(cui_ctx *ui, SettingsUiState &st, Store &store, bool mock,
+                  const std::string &hl) {
+    i18n::Controller &lc = i18n::controller();
+    if (!mock && st.langSender) i18n::requestLanguageList(lc, st.langSender);
+
+    bool bar = store.get("translate_bar", "1") != "0";
+    if (toggleRow(ui, i18n::trc("lng_translate_settings_show"), &bar,
+                  i18n::trc("telim_translate_button_desc"), hl,
+                  "language/translate-button")) {
+        store.set("translate_bar", bar ? "1" : "0");
+        store.save();
+    }
+    if (navRow(ui, i18n::trc("telim_translation_settings"),
+               i18n::trc("telim_translation_settings_detail"), hl, "language/translation")) {
+        st.stack = {Screen::Main};
+        st.highlight = "main/language";
+    }
+    if (i18n::baseCode(i18n::current().id) == "fa") {
+        bool pd = i18n::persianDigits();
+        if (toggleRow(ui, i18n::trc("telim_persian_digits"), &pd,
+                      i18n::trc("telim_persian_digits_desc"), hl, "language/persian-digits")) {
+            i18n::setPersianDigits(pd);
+            store.set("persian_digits", pd ? "1" : "0");
+            store.save();
+        }
+    }
+    cui_separator(ui);
+    sectionTitle(ui, i18n::trc("telim_language_interface"));
+    cui_input_opts so{};
+    so.placeholder = i18n::trc("telim_language_search");
+    (void)cui_search_ex(ui, "language-search", st.languageSearch,
+                        sizeof st.languageSearch, &so);
+    if (!lc.switchingTo.empty()) {
+        const i18n::LanguageInfo *li = nullptr;
+        for (const auto &l : i18n::officialLanguages())
+            if (l.id == lc.switchingTo) li = &l;
+        std::string t = i18n::tr("telim_language_loading",
+                                 {{"name", li ? li->nativeName : lc.switchingTo}});
+        note(ui, t.c_str());
+    }
+    if (!lc.error.empty()) note(ui, lc.error.c_str());
+
+    const std::vector<i18n::LanguageInfo> &list =
+        lc.listLoaded && !lc.languages.empty() ? lc.languages : i18n::officialLanguages();
+    std::vector<const i18n::LanguageInfo *> shown =
+        i18n::searchLanguages(list, st.languageSearch);
+    if (shown.empty()) note(ui, i18n::trc("telim_language_no_match"));
+    std::string curId = i18n::current().id.empty() ? "en" : i18n::current().id;
+    for (const i18n::LanguageInfo *l : shown) {
+        bool isCur = l->id == curId;
+        cui_list_item_opts o{};
+        o.subtitle = l->name.c_str();
+        o.selected = isCur;
+        o.icon = isCur ? CUI_ICON_CHECK : nullptr;
+        o.trailing = isCur ? i18n::trc("telim_language_current") : nullptr;
+        cui_push_id(ui, l->id.c_str());
+        bool clicked = cui_list_item_ex(ui, l->nativeName.empty() ? l->name.c_str()
+                                                                  : l->nativeName.c_str(), &o);
+        cui_pop_id(ui);
+        if (clicked && !isCur) {
+            if (i18n::switchLanguage(lc, l->id, st.langSender, mock || !st.langSender)) {
+                store.setLanguage(l->id);
+                store.save();
+            }
+        }
+    }
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ host
@@ -2717,13 +2807,13 @@ bool drawSettings(cui_ctx *ui, SettingsUiState &state, bool &open,
     if (state.stack.size() > 1) {
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_GHOST;
-        if (cui_button_ex(ui, "< Back", &bo)) goBack(state);
+        if (cui_button_ex(ui, i18n::trc("telim_back_button"), &bo)) goBack(state);
     }
     cui_heading(ui, screenTitle(current), 2);
 
     // Search (settings.md §1: the search index covers every control).
     cui_input_opts sio{};
-    sio.placeholder = "Search settings";
+    sio.placeholder = i18n::trc("telim_settings_search");
     if (cui_search_ex(ui, "settings-search", state.searchBuf,
                       sizeof(state.searchBuf), &sio) &
         CUI_CHANGED) {
@@ -2734,7 +2824,7 @@ bool drawSettings(cui_ctx *ui, SettingsUiState &state, bool &open,
         std::vector<const SettingsEntry *> results =
             searchSettingsIndex(index, state.searchQuery);
         if (results.empty()) {
-            note(ui, "No settings match this search.");
+            note(ui, i18n::trc("telim_settings_no_match"));
         } else {
             for (const SettingsEntry *e : results) {
                 if (navRow(ui, e->title.c_str(), e->path.c_str(),
@@ -2851,6 +2941,9 @@ bool drawSettings(cui_ctx *ui, SettingsUiState &state, bool &open,
         case Screen::NotifyExceptions:
             settingsx::drawExceptions(ui, state.extra, session, state.center,
                                       api, mock);
+            break;
+        case Screen::Language:
+            drawLanguage(ui, state, store, mock, hl);
             break;
     }
     cui_scroll_end(ui);

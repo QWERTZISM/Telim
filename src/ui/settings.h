@@ -35,6 +35,7 @@
 #include "apiwrap/api_wrap.h"
 #include "data/model.h"
 #include "data/settings_store.h"
+#include "ui/i18n.h"
 #include "ui/settings_extra.h"
 #include "ui/shell.h"
 
@@ -107,6 +108,8 @@ enum class Screen {
     Proxy,             // getProxies / addProxy / pingProxy …
     FolderEdit,        // createChatFolder / editChatFolder + invite links
     NotifyExceptions,  // getChatNotificationSettingsExceptions
+    // Batch 11.
+    Language,          // interface language list (cloud packs), RTL
 };
 
 const char *screenId(Screen s);
@@ -178,6 +181,10 @@ struct SettingsUiState {
     // the notification centre (owned by main.cpp; null in tests that do
     // not wire one).
     settingsx::State extra;
+    // Batch 11: Language screen — search box and the TDLib sender for
+    // language packs (null in tests and mock mode: bundled packs only).
+    char languageSearch[96] = "";
+    i18n::Sender langSender;
     notify::Center *center = nullptr;
 };
 

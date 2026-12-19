@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 #include <cui/cui_icons.h>
 
@@ -15,6 +16,7 @@
 #include "ui/fluid_assets.h"
 #include "ui/chat_actions.h"
 #include "ui/menu.h"
+#include "ui/i18n.h"
 
 namespace telim::dialogs {
 
@@ -114,7 +116,19 @@ fluid::FluidRowHit drawDialogRow(cui_ctx *ui, const data::Chat &chat,
         }
     }
     cui_spacer(ui);
-    text(ui, chat.lastTime.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_MUTED,
+    // Batch 11: the date column follows the interface language.
+    std::string timeLabel = chat.lastTime;
+    {
+        const std::string &lang = i18n::current().id;
+        if (!lang.empty() && lang != "en") {
+            int64_t last = 0;
+            for (const data::Message &m : chat.messages) last = std::max(last, m.date);
+            if (last > 0) timeLabel = i18n::formatListDate(last, (int64_t)std::time(nullptr));
+            else if (timeLabel == "Yesterday") timeLabel = i18n::tr("lng_dialogs_yesterday");
+            else timeLabel = i18n::localizeDigits(timeLabel);
+        }
+    }
+    text(ui, timeLabel.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_MUTED,
          true, CUI_FIT);
     cui_box_end(ui);
     cui_box r3{};
@@ -212,7 +226,9 @@ std::string messageSnippet(const Json &m) {
 }  // namespace
 
 std::vector<std::string> dialogTabLabels(const data::Session &session) {
-    std::vector<std::string> labels = {"All", "Unread", "Groups", "Channels"};
+    std::vector<std::string> labels = {i18n::tr("telim_tab_all"), i18n::tr("telim_tab_unread"),
+                                       i18n::tr("telim_tab_groups"),
+                                       i18n::tr("telim_tab_channels")};
     for (const auto &kv : session.folders()) labels.push_back(kv.second.name);
     return labels;
 }
@@ -375,9 +391,9 @@ static std::string singleLine(const std::string &s) {
 }
 
 std::string dialogPreviewText(const data::Chat &chat) {
-    if (chat.typing) return "typing…";
+    if (chat.typing) return i18n::tr("telim_typing");
     if (!chat.cloudDraftText.empty())
-        return "Draft: " + singleLine(chat.cloudDraftText);
+        return i18n::tr("telim_draft_prefix", {{"text", singleLine(chat.cloudDraftText)}});
     return singleLine(chat.lastText);
 }
 
@@ -391,7 +407,7 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
         std::snprintf(state.searchBuf, sizeof state.searchBuf, "%s",
                       state.query.c_str());
     fluid::fluid_search_field(ui, "dialogs-search", state.searchBuf,
-                              sizeof state.searchBuf, "Search chats",
+                              sizeof state.searchBuf, i18n::trc("lng_dlg_filter"),
                               "Ctrl K", state.focusSearch);
     state.focusSearch = false;
     state.query = state.searchBuf;
@@ -448,18 +464,20 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
         band.bg = CUI_COLOR_SURFACE_MUTED;
         band.radius = 8;
         cui_row_begin(ui, &band);
-        char label[64];
+        char label[160];
         // POLISH (profiles tranche): the band lists the archived chats,
         // so the count is the number of chats in the band — not the
         // unread total (which is 0 when the archived chats are all
         // read, e.g. Music Channel).
-        std::snprintf(label, sizeof label, "Archived Chats (%d)",
-                      (int)archived.size());
+        std::snprintf(label, sizeof label, "%s",
+                      i18n::tr("telim_archived_count",
+                               {{"count", i18n::formatNumber((int64_t)archived.size())}})
+                          .c_str());
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_GHOST;
         bo.size = CUI_SIZE_SM;
-        bo.tooltip = state.archiveExpanded ? "Collapse archived chats"
-                                           : "Expand archived chats";
+        bo.tooltip = state.archiveExpanded ? i18n::trc("telim_archive_collapse")
+                                           : i18n::trc("telim_archive_expand");
         // Pack chevron as its own icon button: a CUI text button's
         // icon slot takes glyph strings only (no raster slot), so the
         // chevron and the label are two buttons; either toggles.
@@ -494,7 +512,8 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
                 if (chat->pinned != (pass == 0)) continue;
                 if (!any) {
                     fluid::fluid_section_label(
-                        ui, pass == 0 ? "PINNED" : "RECENT");
+                        ui, pass == 0 ? i18n::trc("telim_section_pinned")
+                                      : i18n::trc("telim_section_recent"));
                     any = true;
                 }
                 drawRow(*chat);
@@ -514,20 +533,20 @@ DialogsAction drawDialogs(cui_ctx *ui, data::Session &session,
             // Any other filter has no pack illustration — keep CUI.
             (void)telim::fluid_assets::empty_state(
                 ui, "no-archive", telim::fluid_assets::dark_theme(ui),
-                false, CUI_ICON_MESSAGE_SQUARE, nullptr,
-                "No chats match this filter.");
+                i18n::rtl(), CUI_ICON_MESSAGE_SQUARE, nullptr,
+                i18n::trc("telim_no_chats_filter"));
         } else {
             cui_empty_opts eo{};
             eo.icon = CUI_ICON_MESSAGE_SQUARE;
-            eo.description = "No chats match this filter.";
-            cui_empty_state_ex(ui, "No chats here", &eo);
+            eo.description = i18n::trc("telim_no_chats_filter");
+            cui_empty_state_ex(ui, i18n::trc("telim_no_chats_here"), &eo);
         }
     }
     if (!visible.empty()) {
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_GHOST;
         bo.size = CUI_SIZE_SM;
-        if (cui_button_ex(ui, "Load more chats", &bo))
+        if (cui_button_ex(ui, i18n::trc("telim_load_more_chats"), &bo))
             action.requestMoreChats = true;
     }
     cui_scroll_end(ui);
@@ -643,8 +662,8 @@ int64_t drawGlobalSearchResults(cui_ctx *ui,
         results.messages.empty()) {
         cui_empty_opts eo{};
         eo.icon = CUI_ICON_SEARCH;
-        eo.description = "Searching…";
-        cui_empty_state_ex(ui, "Searching", &eo);
+        eo.description = i18n::trc("telim_searching");
+        cui_empty_state_ex(ui, i18n::trc("telim_searching_title"), &eo);
         return 0;
     }
     if (results.chats.empty() && results.messages.empty()) {
@@ -657,12 +676,12 @@ int64_t drawGlobalSearchResults(cui_ctx *ui,
             ui, "no-results", telim::fluid_assets::dark_theme(ui), false,
             CUI_ICON_SEARCH, nullptr,
             results.failed
-                ? "Search failed. The results shown stay as they are."
-                : "No results for this query.");
+                ? i18n::trc("telim_search_failed")
+                : i18n::trc("telim_no_results_query"));
         return 0;
     }
     if (!results.chats.empty()) {
-        fluid::fluid_section_label(ui, "CHATS");
+        fluid::fluid_section_label(ui, i18n::trc("telim_section_chats"));
         for (const GlobalSearchResult &r : results.chats) {
             if (fluid::fluid_chat_row(ui, r.chatTitle.c_str(), "", "",
                                       0, nullptr, r.chatId == selectedChatId,
@@ -671,7 +690,7 @@ int64_t drawGlobalSearchResults(cui_ctx *ui,
         }
     }
     if (!results.messages.empty()) {
-        fluid::fluid_section_label(ui, "MESSAGES");
+        fluid::fluid_section_label(ui, i18n::trc("telim_section_messages"));
         for (const GlobalSearchResult &r : results.messages) {
             if (fluid::fluid_chat_row(ui, r.chatTitle.c_str(),
                                       r.snippet.c_str(), "", 0, nullptr,

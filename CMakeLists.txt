@@ -13,7 +13,17 @@ FetchContent_Declare(
     GIT_TAG v1.5.0
     GIT_SHALLOW TRUE
 )
+# Batch 11: CUI's optional Arabic-script shaping + Unicode bidi (static
+# text) for the Persian / Arabic / Hebrew interface and RTL messages.
+set(CUI_TEXT_SHAPING ON CACHE BOOL "Shape static Arabic text with OpenType" FORCE)
 FetchContent_MakeAvailable(cui)
+
+# Batch 11: localisation (string table, language packs, plurals, text
+# direction, locale formatting). Pure logic, compiled once and linked
+# into the app and every test (screens call tr()).
+add_library(telim_i18n STATIC src/ui/i18n.cpp src/ui/i18n_packs.cpp)
+target_include_directories(telim_i18n PUBLIC src)
+target_compile_options(telim_i18n PRIVATE -Wall -Wextra)
 
 # TDLib — Telegram client library (JSON interface, td_json_client.h).
 # Build it once from ~/workspace/telim/tdlib (v1.8.71) and install it to
@@ -871,6 +881,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME translate_bots COMMAND test_translate_bots)
 
+    # Batch 11: localisation — lookup, English fallback, plurals,
+    # placeholders, text direction, locale formatting, pack cache and
+    # the language-pack request / update shapes. Pure logic.
+    add_executable(test_localisation tests/test_localisation.cpp)
+    target_include_directories(test_localisation PRIVATE src)
+    target_compile_options(test_localisation PRIVATE -Wall -Wextra)
+    add_test(NAME localisation COMMAND test_localisation)
+
     add_executable(test_completion_b tests/test_completion_b.cpp
                    src/data/model.cpp src/data/profile.cpp
                    src/data/accounts.cpp src/data/secret_chat.cpp
@@ -1069,3 +1087,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME callmedia COMMAND test_callmedia)
 endif()
+
+# Batch 11: every executable (the app and each test) links the
+# localisation library, since the shared screens call tr().
+get_property(_telim_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_t IN LISTS _telim_targets)
+    get_target_property(_type ${_t} TYPE)
+    if(_type STREQUAL "EXECUTABLE")
+        target_link_libraries(${_t} PRIVATE telim_i18n)
+    endif()
+endforeach()
