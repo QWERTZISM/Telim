@@ -2772,7 +2772,6 @@ void drawLanguage(cui_ctx *ui, SettingsUiState &st, Store &store, bool mock,
         cui_list_item_opts o{};
         o.subtitle = l->name.c_str();
         o.selected = isCur;
-        o.icon = isCur ? CUI_ICON_CHECK : nullptr;
         o.trailing = isCur ? i18n::trc("telim_language_current") : nullptr;
         cui_push_id(ui, l->id.c_str());
         bool clicked = cui_list_item_ex(ui, l->nativeName.empty() ? l->name.c_str()

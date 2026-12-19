@@ -1,5 +1,6 @@
 // Telim Fluid inspector — see screens.h.
 #include "screens.h"
+#include "ui/i18n.h"
 
 #include <algorithm>
 #include <cstring>
@@ -39,11 +40,12 @@ void textCentered(cui_ctx *ui, const char *s, cui_font font, float size,
 }
 
 const char *panelTitle(const char *kind) {
-    if (std::strcmp(kind, "Group") == 0) return "Group info";
-    if (std::strcmp(kind, "Channel") == 0) return "Channel info";
-    if (std::strcmp(kind, "Bot") == 0) return "Bot info";
-    if (std::strcmp(kind, "Saved") == 0) return "Saved Messages";
-    return "Chat info";
+    // Batch 11: titles from the string table.
+    if (std::strcmp(kind, "Group") == 0) return telim::i18n::trc("telim_group_info");
+    if (std::strcmp(kind, "Channel") == 0) return telim::i18n::trc("telim_channel_info");
+    if (std::strcmp(kind, "Bot") == 0) return telim::i18n::trc("telim_bot_info");
+    if (std::strcmp(kind, "Saved") == 0) return telim::i18n::trc("lng_saved_messages");
+    return telim::i18n::trc("telim_chat_info");
 }
 
 // Raster pack icon (pre-coloured per theme), CUI glyph fallback.
@@ -76,7 +78,7 @@ bool sectionHeader(cui_ctx *ui, const char *title, bool viewAll,
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_LINK;
         bo.size = CUI_SIZE_SM;
-        clicked = cui_button_ex(ui, "View all", &bo);
+        clicked = cui_button_ex(ui, telim::i18n::trc("telim_view_all"), &bo);
         cui_pop_id(ui);
     }
     cui_box_end(ui);
@@ -281,7 +283,7 @@ bool fluid_draw_inspector(cui_ctx *ui, FluidInspectorData &data, int &tab) {
         sec.pad_y = 14;
         cui_column_begin(ui, &sec);
         bool has = data.sharedMedia && !data.sharedMedia->empty();
-        if (sectionHeader(ui, "Shared media", has, "media-view-all"))
+        if (sectionHeader(ui, telim::i18n::trc("telim_shared_media"), has, "media-view-all"))
             data.clickedViewAllMedia = true;
         const char *tabs[4] = {"Media", "Files", "Links", "Voice"};
         cui_segmented_ex(ui, "inspector-media-tabs", tabs, 4, &tab, nullptr);

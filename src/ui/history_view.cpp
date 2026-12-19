@@ -1262,8 +1262,11 @@ RowLayout layoutRow(const LayoutInput &in) {
         h.messageId = m.id;
         innerHits.push_back(h);
     }
-    // Meta position (right-aligned inside the bubble).
-    float metaX = innerW - metaBlockW;
+    // Meta position: at the end edge of the message's direction (right
+    // for LTR text, left for RTL text — batch 11). In this pre-mirror
+    // frame that is the right edge when the message and UI directions
+    // agree; the RTL mirror flips it.
+    float metaX = msgRtl == in.rtl ? innerW - metaBlockW : 0;
     addText(inner, metaX, metaY, meta, CUI_FONT_BODY, kMetaSize, metaC);
     if (mine) {
         const char *tick = CUI_ICON_CHECK;
