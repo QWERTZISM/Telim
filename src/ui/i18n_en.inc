@@ -45,6 +45,7 @@ static const char *const kEnglish[][2] = {
     {"telim_rail_bots", "Bots"},
     {"telim_rail_saved", "Saved"},
     {"telim_rail_theme", "Theme"},
+    {"telim_rail_archive", "Archive"},
     {"telim_offline_mock", "Offline \xE2\x80\x94 mock data"},
     {"telim_mock_mode", "Mock mode"},
     {"telim_stories", "STORIES"},

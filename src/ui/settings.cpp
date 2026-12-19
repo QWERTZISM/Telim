@@ -2800,7 +2800,7 @@ bool drawSettings(cui_ctx *ui, SettingsUiState &state, bool &open,
                   const std::string &accountName) {
     cui_dialog_opts dopts{};
     dopts.width = 640;
-    if (!cui_dialog_begin(ui, "Settings", &open, &dopts)) return false;
+    if (!cui_dialog_begin(ui, i18n::trc("lng_menu_settings"), &open, &dopts)) return false;
 
     Screen current = currentScreen(state);
     if (state.stack.size() > 1) {

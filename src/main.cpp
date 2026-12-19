@@ -5612,7 +5612,7 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
         { "channels", CUI_ICON_RADIO, "telim_tab_channels", ChatFilter::Channels },
         { "bot", CUI_ICON_AT_SIGN, "telim_rail_bots", ChatFilter::Bots },
         { "saved", CUI_ICON_BOOKMARK, "telim_rail_saved", ChatFilter::Saved },
-        { "archive", CUI_ICON_ARCHIVE, "lng_archived_add", ChatFilter::Archive },
+        { "archive", CUI_ICON_ARCHIVE, "telim_rail_archive", ChatFilter::Archive },
     };
     for (const NavItem &item : items) {
         bool active = false;
