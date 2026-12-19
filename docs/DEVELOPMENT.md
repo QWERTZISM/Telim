@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Translate + bots batch 10](#translate--bots-batch-10--translation-transcription-sponsored-messages-bots-19-dec-2026)
-  — the latest tranche; batches 9 to 1 follow it
+- [Localisation batch 11](#localisation-batch-11--string-table-language-packs-rtl-20-dec-2026)
+  — the latest tranche; batches 10 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -51,9 +51,170 @@ xvfb-run -a -s "-screen 0 1440x900x24" env CUI_SCREENSHOT=shot.png ./build/telim
 specific screen at startup for screenshots, e.g.
 `TELIM_LOGIN_SCREEN=qr|phone|code|email|password|registration`,
 `TELIM_DEBUG_COMPLETION=search|react|schedule|mute|…`,
-`TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup` (see `main()`
+`TELIM_DEBUG_CHATLIST=demo|menu|delete|leave|deletegroup`,
+`TELIM_LANG=fa|ru|en` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Localisation batch 11 — string table, language packs, RTL (20 Dec 2026)
+
+Branch `feature/localisation-rtl`, cut from `main` at `f4e4c80` (after
+PR #16). Implements roadmap batch 11 (gap report §5 batch 11). TDLib
+names were checked against `td_api.tl`; tdesktop was read as behaviour
+reference only (its `lang/` module, the Settings › Language box and its
+RTL layout); no code copied. RTL uses CUI 1.5's own support (container
+`direction`, `CUI_TEXT_SHAPING` for Arabic-script shaping and Unicode
+bidi); nothing of it is reimplemented.
+
+**Layout:** `src/ui/i18n.{h,cpp}` (namespace `telim::i18n`) is pure
+logic: the string table, plural rules, text direction, locale
+formatting, language-pack requests / parsers / disk cache and a small
+controller. `src/ui/i18n_en.inc` holds the built-in English table;
+`src/ui/i18n_packs.cpp` the bundled Persian and Russian sample packs.
+They build as the static library `telim_i18n`, which CMake links into
+the app and every test executable (a loop at the end of
+`CMakeLists.txt`), since the shared screens now call `tr()`.
+
+**String table:** `tr("key")`, `tr("key", {{"name", v}})` for
+`{placeholders}`, `trn("key", count)` for plurals (fills `{count}` with
+localized digits) and `trc()` for a `const char *` that stays valid
+until the pack changes. Lookup order: current pack → built-in English →
+the key itself (never blank; an empty value also falls back). Keys use
+the tdesktop cloud names (`lng_…`) where Telim knows them, so a
+`tdesktop` pack fills them directly; Telim-only strings use `telim_…`
+and always come from English unless a bundled pack has them. A pack
+may also carry tdesktop's `key#one` / `key#few` plain plural form.
+Plural rules (CLDR, integers): en and Germanic/Romance one/other; fr,
+pt, fa, hi (0 and 1 are "one"); ru/uk/be and pl (one/few/many); cs/sk;
+ar (zero/one/two/few/many/other); he (one/two/other); ja/ko/zh/id/vi/th
+(other).
+
+**Converted screens:** chat list (search, filter tabs, sections,
+archived band, empty / search states, draft and typing previews, date
+column), chat and message context menus, history (day pills, unread
+bar, forwarded / reply headers, poll actions, Not sent — Retry,
+statuses, selection bar, reply / edit strips, in-chat search), composer
+(placeholders, tooltips, disabled bars), the rail, list heading, stories
+strip header, inspector titles and section header, status footer,
+header presence words, Settings main and every settings screen title,
+the Settings dialog chrome and the new Language screen. **Not converted
+yet** (English in every language): the remaining settings screens'
+bodies, info panes, boxes (A/B/C), admin, payments, passport, wallet,
+calls, media viewer, editor, stories viewer, IV, login and setup, toasts
+outside the converted screens, and message service texts. Converting
+them is mechanical (`i18n::trc("telim_…")` plus an English entry).
+
+**Cloud language packs:** `switchLanguage` (live) sends
+`setOption localization_target = "tdesktop"`, `setOption
+language_pack_id = <id>` and `getLanguagePackStrings(id, [])` (all
+strings); for a custom pack with a `base_language_pack_id` the base pack
+is fetched too and fills the keys the custom pack lacks. The answer
+becomes the current pack and is cached to
+`~/.config/telim/langpacks/<id>.pack` (a small tab-separated format,
+ids sanitised). `updateLanguagePackStrings` for the current pack and
+target is applied live (empty list → refetch) and re-cached. The
+language list is `getLocalizationTargetInfo(only_local = false)` the
+first time the Language screen opens (live), with Telegram's official
+list built in (29 languages with native names) as the first paint and
+the mock list. `synchronizeLanguagePack` and `getLanguagePackInfo`
+have request builders and shape tests but no caller yet (TDLib keeps
+the current pack in sync itself). At startup the saved choice
+(`language` in settings.conf; pre-batch-11 names such as
+"Persian (Farsi)" map to codes) paints from the cache or the bundled
+pack at once; live mode fetches the cloud pack on the first update
+batch. Missing keys in any pack fall back to English.
+
+**Settings › Language** (Fluid): Show Translate Button switch (the
+batch-10 `translate_bar` setting) and a Translation settings row that
+opens Settings with the batch-10 translation controls highlighted;
+Persian digits switch (shown while the UI is Persian); a language
+search (name, native name, code prefix); the official languages as list
+rows (native name, English name under it, the current one selected with
+"Current"). A click switches immediately — `tr()` reads the current pack
+every frame and caches (history rows, CUI component strings) key on
+`i18n::revision()`, so no restart. In mock mode English, Persian and
+Russian switch (bundled packs); other languages show "This language
+downloads from Telegram; connect to switch to it." The old ten-name
+language select on Settings main is replaced by a row to this screen.
+
+**RTL:** `CUI_TEXT_SHAPING` is on (CMake forces the CUI option).
+When the pack is RTL (`is_rtl`, or fa / ar / he / ur / ps / ckb / yi /
+dv / ug / sd) the root container gets `CUI_DIRECTION_RTL`; CUI then
+mirrors rows, columns, splits, lists, tabs, menus and dialogs
+(rail on the right, chat list next to it, inspector on the left,
+composer controls swapped, switches mirrored). The history canvas is
+custom-drawn, so `history_view` mirrors each laid-out row itself
+(`mirrorRow`: positions flip, corner radii swap, chevrons swap, text is
+not reversed): own bubbles on the left, avatars on the right, as
+Telegram does. **Per-message direction:** the first strong character of
+the text (neutral text follows the UI) decides each message's
+direction in any UI language: its lines align to that start edge and
+the time / ticks sit at the end edge, so English in a Persian UI and
+Persian in an English UI both read correctly; CUI resolves the bidi
+order of each line (first-strong paragraph) and shapes Arabic script.
+Fonts: Vazirmatn (fonts-vazirmatn) or Noto Sans Arabic / Naskh, else
+DejaVu Sans, is added as a fallback to the body, medium and display
+roles; Noto Sans Hebrew / DejaVu / FreeSans for Hebrew; with none
+installed a warning goes to stderr and those glyphs draw as boxes.
+CUI's own component strings (date pickers, calendars) follow the pack
+through `cui_set_strings`.
+
+**Locale formatting:** clock times, chat-list dates (time today,
+"Yesterday", short weekday this week, dd.mm.yy), day pills ("Today,
+December 20" / "امروز، ۲۰ دسامبر" / "Сегодня, 19 декабря"), dates with
+pack month names (genitive in ru), relative times ("5 minutes ago",
+"yesterday at 14:05"), number grouping per language (`,` en, narrow
+no-break space ru/fr/pl…, `.` de/es/it…, `٬` fa/ar) and compact counts.
+Persian digits (۰–۹) are an option for Persian (default on; stored as
+`persian_digits`); Arabic keeps Western digits. The calendar stays
+Gregorian.
+
+**Mock / debug hooks:** `TELIM_LANG=<code>` overrides the saved
+language for one run (not persisted); `TELIM_DEBUG_SETTINGS=language`
+opens the Language screen; `TELIM_DEBUG_MIXED=1` adds Persian, Arabic,
+Hebrew and mixed Persian/English sample messages to the open chat.
+
+**Tests:** `tests/test_localisation.cpp` (CTest `localisation`, 235
+checks): lookup, English fallback for missing / empty keys, bundled
+packs, placeholders, plural rules (en, fa, ru, uk, ar, fr, pl, he, ja),
+`trn` in en / ru / fa / a cloud-shaped Arabic pack, `key#few` plain
+plurals, direction detection (Persian, Arabic, Hebrew, Cyrillic, CJK,
+mixed, digits, emoji, RLM, invalid UTF-8), RTL language codes, digits /
+number / compact / date / list-date / day-pill / relative formatting in
+en, ru and fa, request shapes (`getLocalizationTargetInfo`,
+`getLanguagePackStrings`, `setOption language_pack_id`,
+`synchronizeLanguagePack`, `getLanguagePackInfo`), parsers
+(`localizationTargetInfo`, ordinary / pluralized / deleted strings,
+`updateLanguagePackStrings` for this pack, another pack, another target
+and the empty refetch case), the disk cache (round trip with escapes,
+path sanitising) and the controller (mock switch / refusal, live
+request sequence, answer → current pack + cache, error answer, update,
+list request once). Existing suites unchanged: ctest 54/54.
+
+**Screenshots:** `shots/batch11/` in the build tree (1440x900, mock):
+`language-screen` (English), `language-screen-fa` (Persian, RTL),
+`fa-chatlist-history` (Persian UI, chat list + history with mixed
+messages), `ru-history`, `mixed-direction-en` (English UI with
+Persian / Arabic / Hebrew / mixed messages), `fa-dark-rtl`.
+
+**Limits:**
+- Live paths are untested against Telegram (no account in the sandbox):
+  the cloud pack download, the server language list, live updates, and
+  whether TDLib needs `language_pack_database_path` set for packs to
+  persist on its side (Telim keeps its own cache either way). Key names
+  are tdesktop-style but were not checked against a live `tdesktop`
+  pack; a key Telim names differently simply stays English.
+- Text fields keep left-to-right typing and caret (CUI 1.5 has no RTL
+  editing): the composer's placeholder and layout mirror, typed Persian
+  is shaped but the caret moves left to right.
+- CUI shaping is static text only and experimental per CUI's docs
+  (no explicit bidi embeddings / isolates; the shaper is an OpenType
+  subset).
+- Custom-drawn pieces outside the history rows (media viewer, editor,
+  charts, the round composer buttons' icons) do not mirror.
+- Many screens are not converted (list above).
+- Persian dates use the Gregorian calendar with Persian month names
+  (no Solar Hijri).
 
 ## Translate + bots batch 10 — translation, transcription, sponsored messages, bots (19 Dec 2026)
 

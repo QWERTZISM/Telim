@@ -24,6 +24,7 @@
 #include "ui/inline_bots.h"
 #include "ui/kit.h"
 #include "ui/menu.h"
+#include "ui/i18n.h"
 
 extern "C" int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap,
                                const cui_input_opts *o, bool multiline,
@@ -200,8 +201,16 @@ namespace {
 std::string formatDayLabel(int64_t unixSeconds, int64_t nowUnixSeconds) {
     if (unixSeconds <= 0) return "";
     long daysAgo = dayNumber(nowUnixSeconds) - dayNumber(unixSeconds);
-    if (daysAgo == 0) return "Today";
-    if (daysAgo == 1) return "Yesterday";
+    if (daysAgo == 0) return i18n::tr("lng_today");
+    if (daysAgo == 1) return i18n::tr("lng_yesterday");
+    // Batch 11: other languages name the day / date from the pack.
+    const std::string &lang = i18n::current().id;
+    if (!lang.empty() && lang != "en") {
+        std::time_t tt = (std::time_t)unixSeconds;
+        std::tm tm = *std::localtime(&tt);
+        if (daysAgo > 1 && daysAgo < 7) return i18n::weekdayName((tm.tm_wday + 6) % 7);
+        return i18n::formatDate(unixSeconds, nowUnixSeconds);
+    }
     if (daysAgo > 1 && daysAgo < 7) return weekdayName(unixSeconds);
     return fullDate(unixSeconds);
 }
@@ -212,13 +221,13 @@ std::string formatDayLabel(int64_t unixSeconds) {
 
 std::string statusTextFor(const data::Message &message) {
     switch (message.status) {
-        case data::Message::Status::Sending: return "Sending…";
-        case data::Message::Status::Sent: return "Sent";
-        case data::Message::Status::Read: return "Read";
+        case data::Message::Status::Sending: return i18n::tr("telim_status_sending");
+        case data::Message::Status::Sent: return i18n::tr("telim_status_sent");
+        case data::Message::Status::Read: return i18n::tr("telim_status_read");
         case data::Message::Status::Failed:
             return message.failError.empty()
-                       ? "Failed"
-                       : "Failed: " + message.failError;
+                       ? i18n::tr("telim_status_failed")
+                       : i18n::tr("telim_status_failed") + ": " + message.failError;
     }
     return "";
 }
@@ -420,7 +429,7 @@ void mirrorPinned(HistoryState &state) {
     state.pinnedText = state.pinnedIndex < (int)state.pinnedTexts.size()
                            ? state.pinnedTexts[state.pinnedIndex]
                            : std::string();
-    if (state.pinnedText.empty()) state.pinnedText = "Message";
+    if (state.pinnedText.empty()) state.pinnedText = i18n::tr("telim_message");
 }
 }  // namespace
 
@@ -469,7 +478,7 @@ void pinnedRemove(HistoryState &state, int64_t messageId) {
 
 std::string pinnedTitle(const HistoryState &state) {
     int n = (int)state.pinnedIds.size();
-    if (n < 2) return "Pinned message";
+    if (n < 2) return i18n::tr("telim_pinned_message");
     // Numbered from the oldest pin, as Telegram does.
     return "Pinned message #" + std::to_string(n - state.pinnedIndex);
 }
@@ -518,7 +527,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         (void)telim::fluid_assets::empty_state(
             ui, "no-chat", telim::fluid_assets::dark_theme(ui), false,
             CUI_ICON_MESSAGE_SQUARE, nullptr,
-            "Pick a chat to see its messages.");
+            i18n::trc("telim_pick_chat"));
         return action;
     }
 
@@ -666,7 +675,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         std::snprintf(searchFieldId, sizeof searchFieldId, "history-search#%d",
                       state.search.focusGen);
         cui_input_opts sio{};
-        sio.placeholder = "Search in this chat";
+        sio.placeholder = i18n::trc("telim_search_in_chat");
         sio.width = CUI_FILL;
         sio.autofocus = focusSearchNow;
         int sev = cui_search_ex(ui, searchFieldId, state.search.query,
@@ -745,7 +754,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             jumpToSelected();
         std::string pos = completion::searchCounterLabel(state.search);
         if (pos.empty() && state.search.query[0] != '\0')
-            pos = state.search.pendingExtra != 0 ? "Searching…" : "No results";
+            pos = state.search.pendingExtra != 0 ? i18n::tr("telim_searching") : i18n::tr("telim_no_results");
         if (!pos.empty())
             text(ui, pos.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY,
                  false, CUI_FIT);
@@ -778,7 +787,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         }
         // Jump to a date (boxes-A calendar dialog).
         cui_button_opts cbo{};
-        cbo.tooltip = "Jump to date";
+        cbo.tooltip = i18n::trc("telim_jump_to_date");
         if (telim::fluid_assets::icon_button(ui, "calendar", CUI_ICON_CALENDAR,
                                              sdark, &cbo)) {
             state.calendar.open = true;
@@ -907,23 +916,23 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         cui_button_opts co{};
         co.icon = CUI_ICON_COPY;
         co.disabled = copyText.empty();
-        if (cui_button_ex(ui, "Copy", &co)) {
+        if (cui_button_ex(ui, i18n::trc("telim_copy"), &co)) {
             cui_set_clipboard_text(ui, copyText.c_str());
-            cui_toast_ex(ui, ids.size() == 1 ? "Message copied"
-                                             : "Messages copied",
+            cui_toast_ex(ui, ids.size() == 1 ? i18n::trc("telim_message_copied")
+                                             : i18n::trc("telim_messages_copied"),
                          nullptr);
             history_list::selectionClear(state.selection);
         }
         cui_button_opts fo{};
         fo.icon = CUI_ICON_SKIP_FORWARD;
-        if (cui_button_ex(ui, "Forward", &fo)) {
+        if (cui_button_ex(ui, i18n::trc("lng_context_forward_msg"), &fo)) {
             action.bulkForwardIds = ids;
             history_list::selectionClear(state.selection);
         }
         cui_button_opts dlo{};
         dlo.icon = CUI_ICON_TRASH_2;
         dlo.variant = CUI_BUTTON_DANGER;
-        if (cui_button_ex(ui, "Delete", &dlo)) {
+        if (cui_button_ex(ui, i18n::trc("lng_context_delete_msg"), &dlo)) {
             action.bulkDeleteIds = ids;
             action.bulkDeleteRevokeAllowed =
                 history_list::canRevoke(*chat, ids);
@@ -943,7 +952,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         rbar.pad_x = 12;
         rbar.align = CUI_ALIGN_CENTER;
         cui_row_begin(ui, &rbar);
-        std::string label = "Replying to ";
+        std::string label = i18n::tr("telim_replying_to");
         if (const data::Message *target =
                 findMessageInWindow(*chat, state.replyToId))
             label += truncate(target->text, 80);
@@ -952,7 +961,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         text(ui, label.c_str(), CUI_FONT_BODY, 12,
              CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
         cui_button_opts xbo{};
-        xbo.tooltip = "Cancel reply";
+        xbo.tooltip = i18n::trc("telim_cancel_reply");
         if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
                                              telim::fluid_assets::dark_theme(ui),
                                              &xbo))
@@ -970,10 +979,10 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         ebar.pad_x = 12;
         ebar.align = CUI_ALIGN_CENTER;
         cui_row_begin(ui, &ebar);
-        text(ui, "Editing message — Enter to save", CUI_FONT_BODY, 12,
+        text(ui, i18n::trc("telim_editing_message"), CUI_FONT_BODY, 12,
              CUI_COLOR_ACCENT, true, CUI_FILL);
         cui_button_opts xbo{};
-        xbo.tooltip = "Cancel edit";
+        xbo.tooltip = i18n::trc("telim_cancel_edit");
         if (telim::fluid_assets::icon_button(ui, "close", CUI_ICON_X,
                                              telim::fluid_assets::dark_theme(ui),
                                              &xbo)) {
@@ -1202,9 +1211,11 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                                                 : CUI_BUTTON_GHOST;
             if (avail.action != "Join") bo.icon = CUI_ICON_BELL;
             std::string label = avail.action == "Join"
-                                    ? (chat->kind == "Channel" ? "Join channel"
-                                                               : "Join group")
-                                    : avail.action;
+                                    ? (chat->kind == "Channel" ? i18n::tr("telim_join_channel")
+                                                               : i18n::tr("telim_join_group"))
+                                : avail.action == "Mute"   ? i18n::tr("telim_mute")
+                                : avail.action == "Unmute" ? i18n::tr("telim_unmute")
+                                                           : avail.action;
             if (cui_button_ex(ui, label.c_str(), &bo))
                 action.barAction = avail.action;
         }
@@ -1268,21 +1279,21 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
         field.align = CUI_ALIGN_CENTER;
         cui_row_begin(ui, &field);
         cui_button_opts abo{};
-        abo.tooltip = "Attach files";
+        abo.tooltip = i18n::trc("telim_attach_files");
         if (telim::fluid_assets::icon_button(ui, "attach", CUI_ICON_PAPERCLIP,
                                              dark, &abo))
             action.attachRequested = true;
         // Send-as identity (groups/channels where TDLib offers more than
         // one): an initial chip that opens the picker.
         if (chat->sendAsOptions.size() > 1) {
-            std::string who = "You";
+            std::string who = i18n::tr("telim_you");
             for (const data::Chat::SendAs &o : chat->sendAsOptions)
                 if (o.id == chat->sendAsId && o.isChat == chat->sendAsIsChat)
                     who = o.name;
             cui_button_opts so{};
             so.variant = CUI_BUTTON_GHOST;
             so.size = CUI_SIZE_SM;
-            std::string tip = "Send as " + who;
+            std::string tip = i18n::tr("telim_send_as", {{"name", who}});
             so.tooltip = tip.c_str();
             std::string initial = who.substr(0, 1);
             if (cui_button_ex(ui, initial.c_str(), &so))
@@ -1291,7 +1302,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             po.placement = CUI_PLACE_TOP_START;
             po.width = 240;
             if (cui_popover_begin(ui, "composer-send-as", &po)) {
-                text(ui, "Send message as", CUI_FONT_MEDIUM, 12,
+                text(ui, i18n::trc("telim_send_message_as"), CUI_FONT_MEDIUM, 12,
                      CUI_COLOR_TEXT_SECONDARY, false, CUI_FILL);
                 for (const data::Chat::SendAs &o : chat->sendAsOptions) {
                     cui_button_opts ro{};
@@ -1398,8 +1409,8 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                     .width;
             });
         cui_input_opts tio{};
-        tio.placeholder = state.editingMessageId != 0 ? "Edit message"
-                                                      : "Write a message…";
+        tio.placeholder = state.editingMessageId != 0 ? i18n::trc("telim_edit_message_ph")
+                                                      : i18n::trc("lng_message_ph");
         tio.height = inputH;
         tio.width = CUI_FILL;
         tio.autofocus = focusComposerNow;
@@ -1433,7 +1444,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             }
         }
         cui_button_opts ebo{};
-        ebo.tooltip = "Emoji and stickers";
+        ebo.tooltip = i18n::trc("telim_emoji_stickers");
         ebo.selected = state.pickerPopover ? state.pickerPopoverOpen : state.pickerOpen;
         const bool emojiClicked =
             telim::fluid_assets::icon_button(ui, "emoji", CUI_ICON_SMILE, dark, &ebo);
@@ -1448,7 +1459,7 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
             cui_canvas_result mr = cui_canvas(ui, "composer-mic", CUI_PX(40),
                                               CUI_PX(40), paintRound, &mp,
                                               sizeof mp);
-            cui_tooltip(ui, "Hold to record, click to lock");
+            cui_tooltip(ui, i18n::trc("telim_hold_to_record"));
             if (mr.hovered && pressEdge &&
                 state.rec.state == composer::RecState::Idle) {
                 composer::RecordOutcome o =
@@ -1479,9 +1490,9 @@ HistoryAction drawHistory(cui_ctx *ui, data::Session &session, int64_t chatId,
                                           CUI_PX(52), paintRound, &rp, sizeof rp);
         cui_tooltip(
                 ui, rp.kind == RoundPaint::Countdown
-                        ? "Slow mode"
+                        ? i18n::trc("telim_slow_mode")
                         : (mode == composer::Mode::Locked
-                               ? "Send voice message"
+                               ? i18n::trc("telim_send_voice")
                                : "Send (Enter) · right-click for options"));
         if (sr.clicked) {
             if (mode == composer::Mode::Locked) {

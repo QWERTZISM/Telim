@@ -175,6 +175,15 @@ an overlay panel and then a single pane on smaller windows.
 - Notification sounds, settings search
 - Translation: the language to translate into, the translate bar switch,
   and languages never to translate
+- Interface language: choose from Telegram's official languages (shown
+  by their native names, with search); the language downloads from
+  Telegram, is kept for offline use and switches at once, no restart.
+  Persian, Arabic, Hebrew and Urdu mirror the whole interface right to
+  left (your own messages on the left, as in Telegram), with Persian
+  digits as an option for Persian
+- Every message is laid out in its own direction, so Persian, Arabic or
+  Hebrew messages read right to left and English left to right in any
+  interface language
 - Appearance: System, Light or Dark theme, text size, compact density,
   reduced motion, chat backgrounds (your Telegram backgrounds, a colour
   or a gradient) and resizable, remembered column widths
@@ -201,6 +210,8 @@ an overlay panel and then a single pane on smaller windows.
   (building it also needs gperf)
 - Your own Telegram API credentials (see [Configuration](#configuration))
 - Optional: `tesseract-ocr` for text recognition in photos
+- A font with Persian / Arabic glyphs for those languages, e.g.
+  `fonts-vazirmatn` (Noto Sans Arabic or DejaVu Sans also work)
 - Optional: rlottie (`librlottie-dev`) for animated stickers; without it
   they show as still images, and a colour emoji font (e.g.
   `fonts-noto-color-emoji`) for emoji
@@ -210,7 +221,8 @@ On Debian or Ubuntu:
 ```sh
 sudo apt install build-essential cmake git gperf libx11-dev libssl-dev zlib1g-dev \
     libavformat-dev libavcodec-dev libswscale-dev libswresample-dev \
-    libavfilter-dev libavutil-dev libpulse-dev librlottie-dev fonts-noto-color-emoji
+    libavfilter-dev libavutil-dev libpulse-dev librlottie-dev fonts-noto-color-emoji \
+    fonts-vazirmatn
 ```
 
 ## Build and install
@@ -325,6 +337,7 @@ Other files Telim keeps:
 | `~/.local/share/telim/tdlib/` | TDLib's encrypted session database and its key |
 | `~/.config/telim/fluid.conf` | Theme, density, column widths, panel visibility |
 | `~/.config/telim/shell.conf` | Window geometry and passcode settings |
+| `~/.config/telim/langpacks/` | Downloaded interface languages |
 
 ## Architecture
 

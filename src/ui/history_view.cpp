@@ -17,6 +17,7 @@
 #include "ui/chat_helpers.h"
 #include "ui/fluid/theme.h"
 #include "ui/fluid_assets.h"
+#include "ui/i18n.h"
 #include "ui/menu.h"
 #include "ui/polls.h"
 #include "ui/rich_text.h"
@@ -133,6 +134,10 @@ long dayOf(int64_t unixSeconds) {
 
 // "Today, December 8" style pill labels (the design's date pill).
 std::string pillLabel(int64_t unixSeconds) {
+    // Batch 11: other languages use the localized pill.
+    const std::string &lang = i18n::current().id;
+    if (!lang.empty() && lang != "en")
+        return i18n::formatDayPill(unixSeconds, (int64_t)std::time(nullptr));
     std::string base = formatDayLabel(unixSeconds);
     std::time_t t = (std::time_t)unixSeconds;
     std::tm tm{};
@@ -326,6 +331,7 @@ struct LayoutInput {
     cui_ctx *ui = nullptr;
     Palette pal;
     float scale = 1;         // UI scale: text metrics change with it
+    bool rtl = false;        // batch 11: right-to-left UI (mirrored rows)
 };
 
 uint64_t rowSignature(const LayoutInput &in) {
@@ -334,6 +340,8 @@ uint64_t rowSignature(const LayoutInput &in) {
     h = hl::hashMix(h, (int64_t)std::lround(in.width));
     h = hl::hashMix(h, (int64_t)in.pal.dark);
     h = hl::hashMix(h, (int64_t)std::lround(in.scale * 100));
+    h = hl::hashMix(h, (int64_t)in.rtl);
+    h = hl::hashMix(h, (int64_t)i18n::revision());
     h = hl::hashMix(h, in.row->label);
     for (int vi : in.row->views) {
         const MessageView &v = (*in.views)[vi];
@@ -535,14 +543,14 @@ float layoutPoll(const LayoutInput &in, const data::Message &m, const Measure &M
     addText(inner, 0, y + 4, label, CUI_FONT_BODY, 12, metaC);
     std::string act, actId;
     if (!results && p.multiple && !p.closed) {
-        act = "Vote";
+        act = i18n::tr("telim_poll_vote");
         actId = "vote";
     } else if (polls::canViewVoters(p)) {
-        act = "View results";
+        act = i18n::tr("telim_poll_view_results");
         actId = "voters";
     } else if (explainable) {
-        act = in.state && in.state->pollExplainId == m.id ? "Hide explanation"
-                                                          : "Explanation";
+        act = in.state && in.state->pollExplainId == m.id ? i18n::tr("telim_poll_hide_explanation")
+                                                          : i18n::tr("telim_poll_explanation");
         actId = "explain";
     }
     if (!act.empty()) {
@@ -698,6 +706,34 @@ float layoutTranscript(std::vector<Cmd> &inner, std::vector<Hit> &hits,
     return y + lines.size() * 18.0f + 6;
 }
 
+// Batch 11: mirror a laid-out row for a right-to-left UI. Text keeps
+// its glyph order (CUI shapes and orders it); only positions flip.
+void mirrorRow(RowLayout &out, float W, const Measure &M) {
+    for (Cmd &c : out.cmds) {
+        switch (c.kind) {
+            case Cmd::Circle:
+                c.r.x = W - c.r.x;
+                break;
+            case Cmd::Text: {
+                float w = c.font < 0 ? c.r.w : M.width(c.s, c.font, c.size);
+                c.r.x = W - c.r.x - w;
+                break;
+            }
+            case Cmd::Icon:
+                c.r.x = W - c.r.x - c.r.w;
+                if (c.s == CUI_ICON_CHEVRON_RIGHT) c.s = CUI_ICON_CHEVRON_LEFT;
+                else if (c.s == CUI_ICON_CHEVRON_LEFT) c.s = CUI_ICON_CHEVRON_RIGHT;
+                break;
+            default:
+                c.r.x = W - c.r.x - c.r.w;
+                std::swap(c.rad.tl, c.rad.tr);
+                std::swap(c.rad.bl, c.rad.br);
+                break;
+        }
+    }
+    for (Hit &h : out.hits) h.r.x = W - h.r.x - h.r.w;
+}
+
 RowLayout layoutRow(const LayoutInput &in) {
     RowLayout out;
     const Palette &pal = in.pal;
@@ -755,7 +791,7 @@ RowLayout layoutRow(const LayoutInput &in) {
 
     // Forwarded header.
     if (!first.forwardedFrom.empty()) {
-        std::string fwd = ellipsize(M, "Forwarded from " + first.forwardedFrom,
+        std::string fwd = ellipsize(M, i18n::tr("telim_forwarded_from", {{"name", first.forwardedFrom}}),
                                     CUI_FONT_MEDIUM, 12, innerMax);
         addText(inner, 0, y, fwd, CUI_FONT_MEDIUM, 12, accentC);
         contentW = std::max(contentW, M.width(fwd, CUI_FONT_MEDIUM, 12));
@@ -779,14 +815,14 @@ RowLayout layoutRow(const LayoutInput &in) {
     if (m.replyToId != 0) {
         // An unloaded original (older than the window): the quote
         // still jumps to it (load-around), it just cannot preview it.
-        std::string who = "Original message";
-        std::string quote = "Click to view";
+        std::string who = i18n::tr("telim_original_message");
+        std::string quote = i18n::tr("telim_click_to_view");
         if (first.replyTo) {
             quote = first.replyTo->hasMedia() && first.replyTo->media.caption.empty()
                         ? first.replyTo->text
                         : (first.replyTo->hasMedia() ? first.replyTo->media.caption
                                                      : first.replyTo->text);
-            if (first.replyTo->mine) who = "You";
+            if (first.replyTo->mine) who = i18n::tr("telim_you");
             else if (in.session) {
                 const data::Peer *p = in.session->peer(first.replyTo->senderId);
                 who = p && !p->name.empty() ? p->name : "Message";
@@ -983,8 +1019,14 @@ RowLayout layoutRow(const LayoutInput &in) {
     }
 
     // Text body + time/ticks.
-    std::string meta = clockTime(m.date);
+    std::string meta = i18n::localizeDigits(clockTime(m.date));
     if (first.edited) meta = "edited " + meta;
+    // Batch 11: per-message text direction (first strong character;
+    // neutral text follows the UI). Lines are aligned to the message's
+    // start edge after the bubble width is known.
+    struct LineSpan { size_t c0, c1, h0, h1; float w; };
+    std::vector<LineSpan> bodyLines;
+    const bool msgRtl = i18n::isRtlText(bodyText, in.rtl);
     float metaW = M.width(meta, CUI_FONT_BODY, kMetaSize);
     float ticksW = mine ? 18 : 0;
     float metaBlockW = metaW + ticksW;
@@ -1028,6 +1070,7 @@ RowLayout layoutRow(const LayoutInput &in) {
         for (size_t i = 0; i < rl.size(); i++) {
             const richtext::Line &ln = rl[i];
             float ly = y + i * kLineH;
+            const size_t lineC0 = inner.size(), lineH0 = innerHits.size();
             if (ln.pre) {
                 // Pre block: one tinted band per line, square inside
                 // the block, rounded at its outer corners.
@@ -1101,6 +1144,8 @@ RowLayout layoutRow(const LayoutInput &in) {
                 }
             }
             float lw = ln.pre ? innerMax : ln.width;
+            if (!ln.pre)
+                bodyLines.push_back({lineC0, inner.size(), lineH0, innerHits.size(), ln.width});
             contentW = std::max(contentW, lw);
             lastLineW = lw;
             lines.push_back(std::string());  // count only (meta placement)
@@ -1112,6 +1157,8 @@ RowLayout layoutRow(const LayoutInput &in) {
         });
         for (size_t i = 0; i < lines.size(); i++) {
             float lw = M.width(lines[i], CUI_FONT_BODY, kTextSize);
+            bodyLines.push_back({inner.size(), inner.size() + 1, innerHits.size(),
+                                 innerHits.size(), lw});
             addText(inner, 0, y + i * kLineH + 1, lines[i], CUI_FONT_BODY,
                     kTextSize, textC);
             contentW = std::max(contentW, lw);
@@ -1190,6 +1237,16 @@ RowLayout layoutRow(const LayoutInput &in) {
     bubbleW = std::min(bubbleW, maxW);
     float bubbleH = y;
     float innerW = bubbleW - 2 * kBubblePadX;
+    // Batch 11: a line goes to the right edge (in this pre-mirror
+    // frame) when the message direction differs from the UI direction;
+    // the RTL mirror below then puts every line at its start edge.
+    if (msgRtl != in.rtl) {
+        for (const LineSpan &L : bodyLines) {
+            float dx = std::max(0.0f, innerW - L.w);
+            for (size_t k = L.c0; k < L.c1 && k < inner.size(); k++) inner[k].r.x += dx;
+            for (size_t k = L.h0; k < L.h1 && k < innerHits.size(); k++) innerHits[k].r.x += dx;
+        }
+    }
     if (commentsBar) {
         cui_color lc = mine ? withAlpha(pal.outgoingText, 0.25f) : pal.line;
         addRect(inner, cui_rect{-kBubblePadX, commentsY, bubbleW, 1}, CUI_CORNERS(0), lc);
@@ -1205,8 +1262,11 @@ RowLayout layoutRow(const LayoutInput &in) {
         h.messageId = m.id;
         innerHits.push_back(h);
     }
-    // Meta position (right-aligned inside the bubble).
-    float metaX = innerW - metaBlockW;
+    // Meta position: at the end edge of the message's direction (right
+    // for LTR text, left for RTL text — batch 11). In this pre-mirror
+    // frame that is the right edge when the message and UI directions
+    // agree; the RTL mirror flips it.
+    float metaX = msgRtl == in.rtl ? innerW - metaBlockW : 0;
     addText(inner, metaX, metaY, meta, CUI_FONT_BODY, kMetaSize, metaC);
     if (mine) {
         const char *tick = CUI_ICON_CHECK;
@@ -1316,7 +1376,7 @@ RowLayout layoutRow(const LayoutInput &in) {
 
     // Failed: retry line under the bubble.
     if (mine && m.status == data::Message::Status::Failed) {
-        std::string label = "Not sent — Retry";
+        std::string label = i18n::tr("telim_not_sent_retry");
         float lw = M.width(label, CUI_FONT_MEDIUM, 12);
         cui_rect rr{in.width - lw, rowBottom + 4, lw, 16};
         addText(out.cmds, rr.x, rr.y, label, CUI_FONT_MEDIUM, 12, pal.danger);
@@ -1331,6 +1391,9 @@ RowLayout layoutRow(const LayoutInput &in) {
     // The bubble hit goes last so inner elements win.
     out.hits.push_back(bubbleHit);
     out.height = rowBottom + (last.lastInGroup ? kBlockGap : kGroupGap);
+    // Batch 11: right-to-left UI — mirror the row horizontally (own
+    // bubbles on the left, avatars on the right), as Telegram does.
+    if (in.rtl) mirrorRow(out, in.width, M);
     return out;
 }
 
@@ -1448,6 +1511,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
         uint64_t extra = hl::hashMix(0, view.unreadBarAfter);
         extra = hl::hashMix(extra, (int64_t)dayOf((int64_t)std::time(nullptr)));
         extra = hl::hashMix(extra, (int64_t)std::lround(uiScale * 100));
+        extra = hl::hashMix(extra, (int64_t)i18n::revision());  // batch 11: labels
         if (cache.gate.needsRebuild(chat, extra)) {
             views = buildMessageViews(chat);
             rows.clear();
@@ -1478,7 +1542,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                         Row u;
                         u.kind = Row::Unread;
                         u.key = kUnreadRowKey;
-                        u.label = "Unread messages";
+                        u.label = i18n::tr("lng_unread_bar_some");
                         u.dayLabelRow = lastDateRow;
                         rows.insert(rows.end() - 1, std::move(u));
                         unreadPlaced = true;
@@ -1488,7 +1552,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
                     Row u;
                     u.kind = Row::Unread;
                     u.key = kUnreadRowKey;
-                    u.label = "Unread messages";
+                    u.label = i18n::tr("lng_unread_bar_some");
                     u.dayLabelRow = lastDateRow;
                     rows.push_back(std::move(u));
                     unreadPlaced = true;
@@ -1571,6 +1635,7 @@ void drawMessageList(cui_ctx *ui, data::Session &session, data::Chat &chat,
     base.ui = ui;
     base.pal = pal;
     base.scale = uiScale;
+    base.rtl = i18n::rtl();
     auto measureRow = [&](int idx) -> RowLayout & {
         LayoutInput in = base;
         in.row = &rows[idx];

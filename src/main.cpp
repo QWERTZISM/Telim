@@ -116,6 +116,7 @@
 #include "ui/window_icon.h"
 #include "ui/bots.h"
 #include "ui/msg_extras.h"
+#include "ui/i18n.h"
 
 namespace {
 
@@ -1904,7 +1905,21 @@ void applyUpdates(const std::vector<Json> &updates) {
     // branch for foundMessages / chats).
     std::vector<Json> rest;
     rest.reserve(updates.size());
+    // Batch 11: in live mode, sync the chosen language pack once
+    // (bundled / cached strings were painted at startup).
+    static bool langSynced = false;
+    auto langSend = [](const telim::Json &r) -> int64_t {
+        return g_mock ? 0 : g_api.client().send(r);
+    };
+    if (!g_mock && !langSynced) {
+        langSynced = true;
+        telim::i18n::Controller &lc = telim::i18n::controller();
+        if (!lc.savedId.empty() && lc.savedId != "en")
+            telim::i18n::switchLanguage(lc, lc.savedId, langSend, false);
+    }
     for (const Json &frame : updates) {
+        // Batch 11: language-pack answers and updateLanguagePackStrings.
+        if (telim::i18n::applyFrame(telim::i18n::controller(), frame, langSend)) continue;
         // Batch 9: settings answers (consumed), folder order (observed);
         // notification settings (observed) and scope answers (consumed);
         // new messages / reads are kept for processNotifications().
@@ -5590,13 +5605,14 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
     // The pack has real channels/bot icons, so the old CUI substitutions
     // (Radio for Channels, At-sign for Bots) are now only fallbacks.
     const NavItem items[] = {
-        { "chats", CUI_ICON_MESSAGE_SQUARE, "Chats", ChatFilter::All },
-        { "personal", CUI_ICON_USER, "Personal", ChatFilter::Personal },
-        { "groups", CUI_ICON_USERS, "Groups", ChatFilter::Groups },
-        { "channels", CUI_ICON_RADIO, "Channels", ChatFilter::Channels },
-        { "bot", CUI_ICON_AT_SIGN, "Bots", ChatFilter::Bots },
-        { "saved", CUI_ICON_BOOKMARK, "Saved", ChatFilter::Saved },
-        { "archive", CUI_ICON_ARCHIVE, "Archive", ChatFilter::Archive },
+        // Batch 11: labels are string-table keys.
+        { "chats", CUI_ICON_MESSAGE_SQUARE, "telim_rail_chats", ChatFilter::All },
+        { "personal", CUI_ICON_USER, "telim_rail_personal", ChatFilter::Personal },
+        { "groups", CUI_ICON_USERS, "telim_tab_groups", ChatFilter::Groups },
+        { "channels", CUI_ICON_RADIO, "telim_tab_channels", ChatFilter::Channels },
+        { "bot", CUI_ICON_AT_SIGN, "telim_rail_bots", ChatFilter::Bots },
+        { "saved", CUI_ICON_BOOKMARK, "telim_rail_saved", ChatFilter::Saved },
+        { "archive", CUI_ICON_ARCHIVE, "telim_rail_archive", ChatFilter::Archive },
     };
     for (const NavItem &item : items) {
         bool active = false;
@@ -5609,7 +5625,7 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
             active = g_fluid.filter == item.filter;
         }
         int badge = unreadForFilter(item.filter);
-        if (fluid::fluid_rail_item(ui, item.pack, item.icon, item.label,
+        if (fluid::fluid_rail_item(ui, item.pack, item.icon, telim::i18n::trc(item.label),
                                    badge, active, shell.railW)) {
             g_fluid.filter = item.filter;
             g_fluid.save();
@@ -5648,11 +5664,12 @@ void draw_rail(cui_ctx *ui, const FluidShell &shell) {
     // Theme / Settings with their labels (fluid-light.png rail bottom).
     if (fluid::fluid_rail_button(ui, g_fluid.dark ? "sun" : "moon",
                                  g_fluid.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
-                                 "Theme", shell.railW)) {
+                                 telim::i18n::trc("telim_rail_theme"), shell.railW)) {
         g_fluid.dark = !g_fluid.dark;
         g_fluid.save();
     }
-    if (fluid::fluid_rail_button(ui, "settings", CUI_ICON_SETTINGS, "Settings",
+    if (fluid::fluid_rail_button(ui, "settings", CUI_ICON_SETTINGS,
+                                 telim::i18n::trc("lng_menu_settings"),
                                  shell.railW))
         g_fluid.settingsOpen = true;
     cui_box_end(ui);  // bottom
@@ -5677,7 +5694,7 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
     hr.gap = 8;
     cui_row_begin(ui, &hr);
     const char *heading = g_fluid.filter == fluid::ChatFilter::All
-                              ? "Chats"
+                              ? telim::i18n::trc("telim_rail_chats")
                               : fluid::fluid_filter_name(g_fluid.filter);
     // Fluid heading 20-23 (DESIGN_SYSTEM.md type scale).
     text(ui, heading, CUI_FONT_MEDIUM, 22, CUI_COLOR_FOREGROUND, true, CUI_FILL);
@@ -5819,7 +5836,7 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
         const char *label = "Connected";
         bool ok = true;
         if (g_mock) {
-            label = "Offline — mock data";
+            label = telim::i18n::trc("telim_offline_mock");
             ok = false;
         } else {
             switch (g_td.connectionState()) {
@@ -5843,7 +5860,8 @@ void draw_chat_list(cui_ctx *ui, const FluidShell &shell) {
             }
         }
         cui_separator(ui);
-        fluid::fluid_status_footer(ui, label, ok, g_mock ? "Mock mode" : "");
+        fluid::fluid_status_footer(ui, label, ok,
+                                   g_mock ? telim::i18n::trc("telim_mock_mode") : "");
     }
     cui_box_end(ui);  // col
 }
@@ -6115,9 +6133,9 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
         cui_column_begin(ui, &col);
         telim::fluid_assets::empty_state(
             ui, "no-chat", telim::fluid_assets::dark_theme(ui),
-            g_settingsStore.language() == "Persian (Farsi)",
-            CUI_ICON_MESSAGE_SQUARE, "No chats yet",
-            "They will appear here once Telegram sends them.");
+            telim::i18n::rtl(),
+            CUI_ICON_MESSAGE_SQUARE, telim::i18n::trc("telim_no_chats_yet"),
+            telim::i18n::trc("telim_no_chats_desc"));
         cui_box_end(ui);  // col
         cui_box_end(ui);  // stack
         return;
@@ -6220,8 +6238,14 @@ void draw_chat_view(cui_ctx *ui, const FluidShell &shell) {
     c2.gap = 0;
     cui_column_begin(ui, &c2);
     text(ui, chat.title.c_str(), CUI_FONT_MEDIUM, 15, CUI_COLOR_FOREGROUND, true, CUI_FILL);
-    text(ui, chat.status.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, true,
-         CUI_FILL);
+    {
+        // Batch 11: the common presence words follow the UI language.
+        std::string st = chat.status;
+        if (st == "online") st = telim::i18n::tr("lng_status_online");
+        else if (st == "last seen recently") st = telim::i18n::tr("lng_status_recently");
+        else if (st == "bot") st = telim::i18n::tr("lng_status_bot");
+        text(ui, st.c_str(), CUI_FONT_BODY, 12, CUI_COLOR_TEXT_SECONDARY, true, CUI_FILL);
+    }
     cui_box_end(ui);
     cui_button_opts bo{};
     // Batch 7: Saved Messages viewed as messages: back to the sub-chats.
@@ -7882,6 +7906,85 @@ void loadItalicFont(cui_ctx *ui) {
     }
 }
 
+// Batch 11: Persian / Arabic / Hebrew glyphs. CUI's embedded Inter and
+// Geist have no Arabic-script glyphs, so a system font is added as a
+// fallback to every text role (Vazirmatn from fonts-vazirmatn first,
+// then Noto Sans Arabic, then DejaVu Sans, which also covers Hebrew).
+// CUI_TEXT_SHAPING shapes the Arabic-script runs with the font's
+// OpenType tables. None installed: those glyphs draw as boxes.
+void loadScriptFonts(cui_ctx *ui) {
+    static const char *const kArabic[] = {
+        "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    };
+    static const char *const kArabicMedium[] = {
+        "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Medium.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Medium.ttf",
+    };
+    static const char *const kHebrew[] = {
+        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    };
+    auto loadFirst = [&](const char *const *paths, size_t n) -> cui_font {
+        for (size_t i = 0; i < n; i++) {
+            if (!std::filesystem::exists(paths[i])) continue;
+            cui_font f = cui_font_load_file(ui, paths[i]);
+            if (f >= 0) return f;
+        }
+        return -1;
+    };
+    cui_font regular = loadFirst(kArabic, 4);
+    cui_font medium = loadFirst(kArabicMedium, 2);
+    if (medium < 0) medium = regular;
+    cui_font hebrew = loadFirst(kHebrew, 3);
+    const cui_font roles[] = {CUI_FONT_BODY, CUI_FONT_MEDIUM, CUI_FONT_DISPLAY};
+    for (cui_font role : roles) {
+        cui_font ar = role == CUI_FONT_BODY ? regular : medium;
+        if (ar >= 0) cui_font_add_fallback(ui, role, ar);
+        if (hebrew >= 0 && hebrew != ar) cui_font_add_fallback(ui, role, hebrew);
+    }
+    if (regular < 0)
+        std::fprintf(stderr, "telim: no Arabic-script font found (install fonts-vazirmatn); "
+                             "Persian/Arabic text will not render\n");
+}
+
+// Batch 11: CUI component strings (date pickers, calendars) follow the
+// interface language; rebuilt when the pack changes.
+void applyCuiStrings(cui_ctx *ui) {
+    static uint64_t rev = 0;
+    static std::vector<std::string> store;
+    static cui_strings table{};
+    if (rev == telim::i18n::revision()) return;
+    rev = telim::i18n::revision();
+    const std::string &id = telim::i18n::current().id;
+    if (id.empty() || id == "en") {
+        cui_set_strings(ui, nullptr);
+        return;
+    }
+    store.clear();
+    store.reserve(12 * 2 + 7 * 3 + 1);
+    for (int m = 1; m <= 12; m++) store.push_back(telim::i18n::monthName(m));
+    for (int m = 1; m <= 12; m++) store.push_back(telim::i18n::monthShort(m));
+    for (int d = 0; d < 7; d++) store.push_back(telim::i18n::weekdayName(d));
+    for (int d = 0; d < 7; d++) store.push_back(telim::i18n::weekdayShort(d));
+    store.push_back(telim::i18n::tr("lng_today"));
+    table = cui_strings{};
+    for (int m = 0; m < 12; m++) {
+        table.month[m] = store[(size_t)m].c_str();
+        table.month_short[m] = store[(size_t)(12 + m)].c_str();
+    }
+    for (int d = 0; d < 7; d++) {
+        table.weekday[d] = store[(size_t)(24 + d)].c_str();
+        table.weekday_short[d] = store[(size_t)(31 + d)].c_str();
+        table.weekday_min[d] = store[(size_t)(31 + d)].c_str();
+    }
+    table.today = store.back().c_str();
+    cui_set_strings(ui, &table);
+}
+
 // Batch 4: open a link entity (scheme already checked by
 // richtext::isOpenableUrl) with the desktop opener; no shell involved.
 void openExternalUrl(cui_ctx *ui, const std::string &url) {
@@ -7944,6 +8047,7 @@ void frame(cui_ctx *ui, void *) {
     if (g_firstFrame) {
         g_firstFrame = false;
         loadItalicFont(ui);
+        loadScriptFonts(ui);
         telim::shell::Shell::Geometry geo = g_shell.geometry();
         if (geo.maximized) cui_app_maximize(nullptr);
         else if (g_shell.startMinimized()) cui_app_minimize(nullptr);
@@ -8201,10 +8305,15 @@ void frame(cui_ctx *ui, void *) {
         !g_historyState.composerFocused)
         g_focusSearch = true;
 
+    applyCuiStrings(ui);
     cui_box root{};
     root.width = CUI_FILL;
     root.height = CUI_FILL;
     root.bg = CUI_COLOR_BACKGROUND;
+    // Batch 11: a right-to-left interface language mirrors the whole
+    // layout (CUI mirrors rows, columns, splits, lists, menus and
+    // dialogs; the history canvas mirrors itself).
+    root.direction = telim::i18n::rtl() ? CUI_DIRECTION_RTL : CUI_DIRECTION_INHERIT;
     cui_column_begin(ui, &root);
 
     // P2 media: the photo editor is a full-screen layer, drawn instead
@@ -8409,6 +8518,32 @@ int main(int argc, char **argv) {
     g_fluid.load();
     g_shell.load();
     g_settingsStore.load();
+    // Batch 11: interface language. TELIM_LANG=<code> overrides the
+    // saved choice (dev / screenshots). The bundled or cached pack is
+    // painted now; live mode fetches the cloud pack once connected.
+    {
+        telim::i18n::Controller &lc = telim::i18n::controller();
+        std::string code = telim::i18n::legacyLanguageCode(g_settingsStore.language());
+        if (const char *tl = std::getenv("TELIM_LANG"); tl && *tl) code = tl;
+        telim::i18n::setPersianDigits(
+            g_settingsStore.get("persian_digits", "1") != "0");
+        if (!telim::i18n::switchLanguage(lc, code, nullptr, true)) {
+            // No bundled / cached pack yet: English until the cloud
+            // pack arrives (live mode), keeping the user's choice.
+            lc.error.clear();
+        }
+        lc.savedId = code;
+        // Later switches (Settings › Language) persist the choice.
+        lc.onApplied = [](const std::string &id) {
+            if (g_settingsStore.language() != id) {
+                g_settingsStore.setLanguage(id);
+                g_settingsStore.save();
+            }
+        };
+        g_settingsUi.langSender = [](const telim::Json &r) -> int64_t {
+            return g_mock ? 0 : g_api.client().send(r);
+        };
+    }
     // Multi-account (Completion B): the registry lives in
     // ~/.config/telim/accounts.json. The account base dir is the
     // parent of the TDLib data dir, so a throwaway TELIM_DATA_DIR
@@ -8642,6 +8777,34 @@ int main(int argc, char **argv) {
             g_settingsUi.stack.push_back(SS::Notifications);
         if (s != telim::settingsui::Screen::Main)
             g_settingsUi.stack.push_back(s);
+    }
+    // Batch 11 (mock): TELIM_DEBUG_MIXED=1 adds mixed-direction sample
+    // messages (Persian, Arabic, Hebrew, mixed Persian/English) to the
+    // open chat, for checking per-message direction in any UI language.
+    if (g_mock && std::getenv("TELIM_DEBUG_MIXED") && !g_session.chats().empty()) {
+        const int64_t chatId = g_session.chats()[(size_t)std::max(0, g_selected)].id;
+        const int64_t now = (int64_t)std::time(nullptr);
+        struct S { const char *text; bool mine; };
+        static const S kSamples[] = {
+            {"سلام! پیش‌نویس طرح جدید آماده است.", false},
+            {"Great, I'll review it tonight.", true},
+            {"این پیام هم فارسی است و هم English دارد: Telim 1.5", false},
+            {"Mixed: the word «سلام» means hello.", true},
+            {"مرحبا، كيف حالك اليوم؟", false},
+            {"שלום, מה שלומך?", false},
+            {"۱۲۳ — numbers first, then text", true},
+        };
+        int i = 0;
+        for (const S &smp : kSamples) {
+            telim::data::Message m;
+            m.id = nextMockMsgId();
+            m.chatId = chatId;
+            m.text = smp.text;
+            m.mine = smp.mine;
+            m.date = now - 600 + 60 * (i++);
+            m.status = telim::data::Message::Status::Read;
+            g_session.addMessage(chatId, m);
+        }
     }
     // Batch 9: TELIM_DEBUG_NOTIFY=1 fires one sample notification (to
     // the session bus when there is one, else to the log) and prints

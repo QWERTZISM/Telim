@@ -1,5 +1,6 @@
 // Telim — stories strip + own-story management, see stories_strip.h.
 #include "stories_strip.h"
+#include "ui/i18n.h"
 
 #include <algorithm>
 #include <cctype>
@@ -646,13 +647,13 @@ Action drawStrip(cui_ctx *ui, const data::Session &session, State &st,
         o.color = CUI_COLOR_TEXT_SECONDARY;
         o.nowrap = true;
         o.width = CUI_FILL;
-        cui_text_ex(ui, "STORIES", &o);
+        cui_text_ex(ui, i18n::trc("telim_stories"), &o);
     }
     if (!entries.empty() || !hidden.empty() || !own.empty()) {
         cui_button_opts bo{};
         bo.variant = CUI_BUTTON_LINK;
         bo.size = CUI_SIZE_SM;
-        if (cui_button_ex(ui, "View all", &bo)) st.viewAllOpen = true;
+        if (cui_button_ex(ui, i18n::trc("telim_view_all"), &bo)) st.viewAllOpen = true;
     }
     cui_box_end(ui);
 
