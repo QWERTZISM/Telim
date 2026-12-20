@@ -94,6 +94,38 @@ target_include_directories(telim PRIVATE
                            ${FFMPEG_INCLUDE_DIRS} ${PULSE_INCLUDE_DIRS})
 target_link_libraries(telim PRIVATE ${FFMPEG_LIBRARIES} ${PULSE_LIBRARIES})
 
+# Batch 12: calls. The call engine seam (calls/engine) with the mock
+# backend, PulseAudio/PipeWire + V4L2 + X11 device lists, and — with
+# -DTELIM_WITH_TGCALLS=ON and an installed tg_owt — the tgcalls backend
+# that talks to Telegram (cmake/tgcalls.cmake; licences there and in
+# docs/DEVELOPMENT.md). The call controller (src/calls/call_controller.cpp)
+# is compiled with src/ui/calls.cpp into each target that uses it.
+find_package(Threads REQUIRED)
+pkg_check_modules(PULSE_FULL REQUIRED libpulse)
+add_library(telim_call_engine STATIC src/calls/engine/call_engine.cpp
+            src/calls/engine/devices.cpp)
+target_include_directories(telim_call_engine PUBLIC src)
+target_include_directories(telim_call_engine PRIVATE ${PULSE_FULL_INCLUDE_DIRS})
+target_compile_options(telim_call_engine PRIVATE -Wall -Wextra)
+target_link_libraries(telim_call_engine PUBLIC ${PULSE_FULL_LIBRARIES}
+                      ${PULSE_LIBRARIES} X11::X11 Threads::Threads)
+option(TELIM_WITH_TGCALLS "Link tgcalls + tg_owt for live Telegram calls" OFF)
+set(TELIM_HAVE_TGCALLS OFF)
+if(TELIM_WITH_TGCALLS)
+    include(cmake/tgcalls.cmake)
+endif()
+if(TELIM_HAVE_TGCALLS)
+    add_library(telim_tgcalls_backend STATIC src/calls/engine/tgcalls_engine.cpp)
+    set_target_properties(telim_tgcalls_backend PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(telim_tgcalls_backend PRIVATE src)
+    target_link_libraries(telim_tgcalls_backend PUBLIC telim_tgcalls)
+    target_compile_definitions(telim_call_engine PUBLIC TELIM_WITH_TGCALLS)
+    target_link_libraries(telim_call_engine PUBLIC telim_tgcalls_backend)
+endif()
+target_sources(telim PRIVATE src/calls/call_controller.cpp)
+target_link_libraries(telim PRIVATE telim_call_engine)
+
 # Batch 8: animated (TGS) stickers render with rlottie (MIT), linked from
 # the system (apt install librlottie-dev) and never vendored. Without it
 # the build still succeeds and TGS stickers draw their static fallback.
@@ -194,6 +226,7 @@ target_sources(telim PRIVATE
                src/calls/media/udp_transport.cpp)
 target_sources(telim PRIVATE
                src/ui/calls.cpp
+               src/ui/call_panel.cpp
                src/ui/webauthn.cpp
                src/ui/inline_bots.cpp
                src/ui/tgw.cpp
@@ -486,6 +519,7 @@ if(BUILD_TESTING)
     # results, tgw bridge, Passport/Payment forms, IV page model, export
     # formatting, statistics aggregation. No display needed.
     add_executable(test_calls tests/test_calls.cpp
+                   src/calls/call_controller.cpp
                    src/ui/calls.cpp src/data/model.cpp src/data/secret_chat.cpp src/tdlib_client.cpp
                    src/mtproto/transport.cpp src/mtproto/tl.cpp
                    src/calls/media/rtp.cpp src/calls/media/jitter.cpp
@@ -493,7 +527,8 @@ if(BUILD_TESTING)
                    src/calls/media/udp_transport.cpp)
     target_include_directories(test_calls PRIVATE src)
     target_compile_options(test_calls PRIVATE -Wall -Wextra)
-    target_link_libraries(test_calls PRIVATE cui::cui OpenSSL::Crypto)
+    target_link_libraries(test_calls PRIVATE cui::cui OpenSSL::Crypto
+                          telim_call_engine)
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_calls PRIVATE Td::TdJson)
     endif()
@@ -1073,6 +1108,7 @@ if(BUILD_TESTING)
     # through the jitter buffer (plain + SRTP), honest codec /
     # LiveTransport states. Offline only — 127.0.0.1, no live call.
     add_executable(test_callmedia tests/test_callmedia.cpp
+                   src/calls/call_controller.cpp
                    src/ui/calls.cpp src/data/model.cpp
                    src/data/secret_chat.cpp src/tdlib_client.cpp
                    src/mtproto/transport.cpp src/mtproto/tl.cpp
@@ -1081,11 +1117,32 @@ if(BUILD_TESTING)
                    src/calls/media/udp_transport.cpp)
     target_include_directories(test_callmedia PRIVATE src)
     target_compile_options(test_callmedia PRIVATE -Wall -Wextra)
-    target_link_libraries(test_callmedia PRIVATE cui::cui OpenSSL::Crypto)
+    target_link_libraries(test_callmedia PRIVATE cui::cui OpenSSL::Crypto
+                          telim_call_engine)
     if(TELIM_ENABLE_TDLIB)
         target_link_libraries(test_callmedia PRIVATE Td::TdJson)
     endif()
     add_test(NAME callmedia COMMAND test_callmedia)
+
+    # Batch 12: call engine + controller (state machine, protocol /
+    # library_versions request shapes, signalling routing, emoji
+    # fingerprint, devices, video frames).
+    add_executable(test_calls_engine tests/test_calls_engine.cpp
+                   src/calls/call_controller.cpp
+                   src/ui/calls.cpp src/data/model.cpp
+                   src/data/secret_chat.cpp src/tdlib_client.cpp
+                   src/mtproto/transport.cpp src/mtproto/tl.cpp
+                   src/calls/media/rtp.cpp src/calls/media/jitter.cpp
+                   src/calls/media/codec.cpp src/calls/media/srtp.cpp
+                   src/calls/media/udp_transport.cpp)
+    target_include_directories(test_calls_engine PRIVATE src)
+    target_compile_options(test_calls_engine PRIVATE -Wall -Wextra)
+    target_link_libraries(test_calls_engine PRIVATE cui::cui OpenSSL::Crypto
+                          telim_call_engine)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_calls_engine PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME calls_engine COMMAND test_calls_engine)
 endif()
 
 # Batch 11: every executable (the app and each test) links the

@@ -885,6 +885,27 @@ void testRequests() {
     CHECK(nt::scopeForChat(g) == nt::Scope::Channels);
 }
 
+void testRingTone() {
+    std::vector<int16_t> r = telim::media::generateRingTone(100);
+    CHECK(r.size() == (size_t)(telim::media::kRingToneSeconds * telim::media::kToneSampleRate));
+    int peak = 0;
+    for (int16_t v : r) peak = std::max(peak, std::abs((int)v));
+    CHECK(peak > 3000 && peak < 32767);
+    CHECK(r.front() == 0);
+    // The gap between the two bursts (0.45-0.55 s) is silent.
+    const size_t sr = telim::media::kToneSampleRate;
+    bool gap = true;
+    for (size_t i = sr * 45 / 100; i < sr * 55 / 100; i++) gap &= r[i] == 0;
+    CHECK(gap);
+    CHECK(std::abs((int)r.back()) < 200);
+    std::vector<int16_t> mute = telim::media::generateRingTone(0);
+    bool silent = true;
+    for (int16_t v : mute) silent &= v == 0;
+    CHECK(silent);
+    CHECK(!telim::media::playRingTone(0));
+    CHECK(telim::media::kRingIntervalMs > 1000);
+}
+
 void testTone() {
     std::vector<int16_t> t = telim::media::generateNotificationTone(100);
     CHECK(t.size() == (size_t)(0.32 * telim::media::kToneSampleRate));
@@ -1311,6 +1332,7 @@ int main() {
     testDnd();
     testRequests();
     testTone();
+    testRingTone();
     testStorage();
     testAutoDownload();
     testProxy();

@@ -25,6 +25,14 @@ std::vector<int16_t> generateNotificationTone(int volume = 100);
 // tone is already playing — overlapping tones are dropped, not queued).
 bool playNotificationTone(int volume);
 
+// Incoming-call ring (batch 12): one generated ring of
+// kRingToneSeconds (two soft 660/880 Hz bursts), repeated by the caller
+// every kRingIntervalMs while a call is ringing. Generated, no sound files.
+constexpr double kRingToneSeconds = 1.0;
+constexpr int kRingIntervalMs = 3000;
+std::vector<int16_t> generateRingTone(int volume = 100);
+bool playRingTone(int volume);
+
 // Number of tones started since launch (tests / debug log).
 int notificationTonesStarted();
 

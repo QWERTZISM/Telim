@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Localisation batch 11](#localisation-batch-11--string-table-language-packs-rtl-20-dec-2026)
-  — the latest tranche; batches 10 to 1 follow it
+- [Calls batch 12](#calls-batch-12--11-voice-and-video-calls-on-tgcalls-20-dec-2026)
+  — the latest tranche; batches 11 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -55,6 +55,122 @@ specific screen at startup for screenshots, e.g.
 `TELIM_LANG=fa|ru|en` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Calls batch 12 — 1:1 voice and video calls on tgcalls (20 Dec 2026)
+
+Branch `feature/calls-tgcalls`, cut from `main` at `93fc1c8` (after
+PR #17). Implements roadmap batch 12 (calls media). tdesktop's
+`calls/` module was read as behaviour reference only (call states,
+panel layout, rating, debug info); no code copied.
+
+**Engine choice.** Telegram's call protocol (signalling, encryption,
+reflectors, WebRTC transport) is only implemented by tgcalls. The earlier
+own RTP/SRTP media foundation (PR #6) cannot talk to official clients, so
+batch 12 puts calls behind a `CallEngine` seam (`src/calls/engine/`)
+with two backends:
+
+- **tgcalls** — linked as a library when built with
+  `-DTELIM_WITH_TGCALLS=ON`; registers `InstanceV2Impl`,
+  `InstanceV2ReferenceImpl` and `InstanceV2CompatImpl` and advertises
+  their library versions (newest first) in `callProtocol`.
+- **mock** — deterministic, plays the remote peer locally; used by
+  `--mock`, screenshots and every unit test.
+
+**Pins and licences** (all linked as libraries, nothing copied into the
+tree; the build list in `cmake/tgcalls.cmake` is Telim's own):
+
+| Component | Pin | Licence |
+|---|---|---|
+| tgcalls | `dfd598e4397bd152e6a7910b535607a62de3abf6` (tdesktop dev's pin) | LGPL-3.0 |
+| tg_owt (WebRTC) | `b0f60203a4348eb4062346a18276170a499f9234`, audio backends on, PipeWire loaded at runtime | BSD-3-Clause (+ bundled third-party licences) |
+| rnnoise | `v0.1.1` | BSD-3-Clause |
+
+tgcalls is built without `v2_4_0_0/` (legacy signalling no registered
+version uses), the SVT-AV1 encoder, VideoToolbox sources and its own
+unit tests.
+
+**LGPL relinking.** A distributed Telim binary with tgcalls statically
+linked must let users relink against a modified tgcalls: ship Telim's
+object files alongside, or build with `-DTELIM_TGCALLS_SHARED=ON` so
+tgcalls is a shared library.
+
+**Building the call engine:**
+
+```sh
+# tg_owt (needs libjpeg, libopus, libvpx, libopenh264, libdav1d, libyuv,
+# libsrtp2, libssl, X11 (Xcomposite/Xdamage/Xrandr/Xtst...), libpulse,
+# libasound, libpipewire-0.3, glib, libdrm/gbm/egl dev packages)
+git clone --recursive https://github.com/desktop-app/tg_owt.git
+git -C tg_owt checkout b0f60203a4348eb4062346a18276170a499f9234 && git -C tg_owt submodule update --init --recursive
+cmake -S tg_owt -B owt-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF -DTG_OWT_BUILD_AUDIO_BACKENDS=ON \
+    -DTG_OWT_DLOPEN_PIPEWIRE=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+ninja -C owt-build
+# tgcalls + rnnoise sources at their pins, then:
+cmake -S Telim -B build-tgc -DCMAKE_BUILD_TYPE=Release -DTELIM_ENABLE_TDLIB=OFF \
+    -DTELIM_WITH_TGCALLS=ON -Dtg_owt_DIR=$PWD/owt-build \
+    -DTELIM_TGCALLS_DIR=$PWD/tgcalls -DTELIM_RNNOISE_DIR=$PWD/rnnoise
+```
+
+Without `TELIM_TGCALLS_DIR` / `TELIM_RNNOISE_DIR` CMake fetches both at
+their pins. If tg_owt is not found the build continues with the mock
+engine only: in normal mode a call attempt says that this build has no
+tgcalls engine instead of pretending to connect.
+
+**Landed:**
+
+- `calls/engine`: `CallEngine` interface, mock and tgcalls backends;
+  device lists over PulseAudio/PipeWire, V4L2 cameras and X11 screens;
+  speaker test tone and microphone check with permission-aware errors.
+- **Audio device fallback:** the tgcalls backend passes its own
+  `Descriptor::createAudioDeviceModule`. It tries the platform device
+  (PulseAudio / PipeWire's Pulse server, ALSA inside WebRTC) and keeps
+  it when it initialises and lists a device; otherwise it falls back to
+  tgcalls' `FakeAudioDeviceModule` (silence in, output discarded) with a
+  log line. Before this, a machine with no sound server aborted in
+  WebRTC's `adm_helpers.cc` (`Check failed: 0 == adm->Init()`).
+  `TELIM_CALLS_FAKE_AUDIO=1` forces the silent device.
+- `calls/call_controller`: `createCall` / `acceptCall` with a
+  `callProtocol` listing the engine's versions, `updateCall` state
+  machine, `callStateReady` parsing (servers, key, negotiated version) →
+  engine start, signalling both ways (base64), discard → debug info /
+  log / history / rating, busy handling.
+- `ui/call_panel`: Fluid 1:1 panel for incoming, outgoing, active,
+  video and ended + rating; emoji key fingerprint; devices section;
+  screen share; call buttons in the chat header, inspector and profile.
+- **Minimised call bar:** "Minimise" folds a live call into a slim
+  accent bar (peer, timer, mute, open, hang up); ringing and the ended /
+  rating card always show the full panel.
+- **Incoming ringtone:** a generated ring (two soft 660/880 Hz bursts,
+  1 s) repeated every 3 s while an incoming call rings, through
+  PulseAudio at the notification volume. No sound files are shipped.
+- **Call entries in chat history and the chat list:** `messageCall` is
+  described as "Call (3:12)", "Video call (1:02:05)", "Missed call",
+  "Declined call" or "Failed call" with a phone / camera emoji instead of
+  "[Call]".
+
+**Tests:** `calls_engine` (engine seam, controller state machine,
+`callStateReady` parsing, signalling, devices; with tgcalls built it
+also starts and stops a real tgcalls instance, including with the forced
+silent audio device); `notify_settings` gains ring-tone checks;
+`polls_threads` gains `messageCall` descriptions. Mock build: 55/55 CTest
+suites pass.
+
+**Limits / not verified:**
+
+- No call against a live Telegram account was made: interop with
+  official clients is untested (needs TDLib credentials and a second
+  account).
+- Group calls / video chats remain UI-only (panel, top bar, settings,
+  invite boxes on mock data); no group-call engine is wired.
+- The silent fallback device means a machine without audio still
+  connects but neither hears nor sends sound.
+- Emoji in the call rows and the key fingerprint need a colour emoji
+  font (`fonts-noto-color-emoji`).
+- The call entry is a text row (icon + label + duration), not a
+  dedicated bubble with a call-back button yet.
+- Screen sharing needs X11; Wayland screen capture through the portal is
+  not wired.
 
 ## Localisation batch 11 — string table, language packs, RTL (20 Dec 2026)
 

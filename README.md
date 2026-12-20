@@ -195,6 +195,15 @@ an overlay panel and then a single pane on smaller windows.
   Reply actions (reply right in the notification where the desktop
   supports it)
 - A short notification sound of Telim's own, with an on/off switch
+- One-to-one voice and video calls (in builds with the optional call
+  engine, see [Voice and video calls](#voice-and-video-calls-optional)):
+  incoming call panel with a ringtone of Telim's own, outgoing calls from
+  the chat header, profile or info panel, mute, camera and screen
+  sharing (X11), microphone / speaker / camera choice, the encryption
+  emoji, a minimised call bar while you keep chatting, and a call
+  rating afterwards
+- Calls appear in chats as call entries ("Call (3:12)", "Missed call",
+  "Declined video call")
 - System tray icon with unread badge and menu (Linux / X11)
 - Remembered window size and position
 
@@ -265,6 +274,28 @@ Build options:
 
 Run the tests with `ctest` from the build directory.
 
+### Voice and video calls (optional)
+
+Calls use Telegram's own call library,
+[tgcalls](https://github.com/TelegramMessenger/tgcalls) (LGPL-3.0), on
+top of [tg_owt](https://github.com/desktop-app/tg_owt) (WebRTC,
+BSD-3-Clause). Build tg_owt first (see its README; Telim uses
+commit `b0f6020`, audio backends on), then configure Telim with:
+
+```sh
+cmake -S Telim -B Telim/build -DCMAKE_BUILD_TYPE=Release \
+    -DTDLIB_ROOT=$PWD/tdlib-install \
+    -DTELIM_WITH_TGCALLS=ON -Dtg_owt_DIR=/path/to/tg_owt-build
+```
+
+tgcalls and rnnoise are downloaded at pinned versions unless you pass
+`-DTELIM_TGCALLS_DIR=` / `-DTELIM_RNNOISE_DIR=`. Without the call engine
+Telim builds and runs as usual, and the call buttons tell you calls are
+not available in that build. If you distribute a binary with tgcalls
+linked in statically, the LGPL requires letting users relink it; build
+with `-DTELIM_TGCALLS_SHARED=ON` to keep tgcalls a shared library.
+Without a working sound server calls still connect, but with no audio.
+
 ### 3. Run
 
 ```sh
@@ -283,6 +314,7 @@ Useful environment variables:
 | `TELIM_WINDOW=1024x768` | Start with this window size (minimum 560x460) |
 | `CUI_RENDERER=software` | Force the software renderer |
 | `CUI_SCREENSHOT=shot.png` | Save a screenshot and quit |
+| `TELIM_CALLS_FAKE_AUDIO=1` | Use a silent audio device for calls |
 
 ## Usage
 
