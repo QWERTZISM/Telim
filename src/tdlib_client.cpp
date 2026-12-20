@@ -247,7 +247,7 @@ std::string messageContentText(const Json &content) {
     }
     if (t == "messagePaidMedia") {
         std::string cap = caption("caption");
-        std::string out = "[Paid media \xE2\xAD\x90" + std::to_string(num("star_count")) + "]";
+        std::string out = "[Paid media, " + stars(num("star_count")) + "]";
         return cap.empty() ? out : out + " " + cap;
     }
     if (t == "messagePaymentSuccessful") return "Payment completed";

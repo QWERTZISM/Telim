@@ -67,12 +67,20 @@ void balanceHeader(cui_ctx *ui, const StarAmount &a, const char *caption) {
     col.gap = 2;
     col.pad_y = 6;
     cui_column_begin(ui, &col);
-    std::string t = "\xE2\xAD\x90 " + formatStarAmount(a);
-    cui_text_opts to{};
-    to.font = CUI_FONT_DISPLAY;
-    to.size = 30;
-    to.align = CUI_TEXT_CENTER;
-    cui_text_ex(ui, t.c_str(), &to);
+    {
+        // The star is an icon: the UI font has no colour emoji.
+        cui_box row{};
+        row.gap = 8;
+        row.align = CUI_ALIGN_CENTER;
+        cui_row_begin(ui, &row);
+        cui_icon(ui, CUI_ICON_STAR, 26, CUI_COLOR_ACCENT);
+        std::string t = formatStarAmount(a);
+        cui_text_opts to{};
+        to.font = CUI_FONT_DISPLAY;
+        to.size = 30;
+        cui_text_ex(ui, t.c_str(), &to);
+        cui_box_end(ui);
+    }
     cui_muted(ui, caption);
     cui_box_end(ui);
 }
@@ -714,7 +722,7 @@ static void drawGiftPremium(cui_ctx *ui, State &s, const Sender &send) {
         return;
     }
     cui_text_ex(ui, ("Give " + s.giftUserName + " Telegram Premium, paid with your Stars.").c_str(), nullptr);
-    muted(ui, "Balance: \xE2\xAD\x90 " + formatStarAmount(s.balance));
+    muted(ui, "Balance: " + formatStarAmount(s.balance) + " Stars");
     if (s.giftOptions.empty()) {
         muted(ui, "Loading options…");
         return;
@@ -757,9 +765,10 @@ static void drawStars(cui_ctx *ui, State &s, const Sender &send) {
     row.gap = 8;
     row.justify = CUI_JUSTIFY_CENTER;
     cui_row_begin(ui, &row);
-    if (secondary(ui, "Buy Stars", CUI_ICON_PLUS)) openScreen(s, Screen::BuyStars, s.mock, send);
-    if (secondary(ui, "Subscriptions", CUI_ICON_REPEAT)) openScreen(s, Screen::Subscriptions, s.mock, send);
-    if (secondary(ui, "Gift Premium", CUI_ICON_GIFT)) openGiftPremium(s, 2, nameOf(s, 2), s.mock, send);
+    if (secondary(ui, "Buy Stars")) openScreen(s, Screen::BuyStars, s.mock, send);
+    if (secondary(ui, "Subscriptions")) openScreen(s, Screen::Subscriptions, s.mock, send);
+    if (secondary(ui, "Gift")) openGiftPremium(s, s.giftUserId ? s.giftUserId : 2,
+                                               s.giftUserId ? s.giftUserName : nameOf(s, 2), s.mock, send);
     cui_box_end(ui);
     const char *tabs[] = {"All", "Incoming", "Outgoing"};
     int prev = s.txFilter;
@@ -774,7 +783,7 @@ static void drawStars(cui_ctx *ui, State &s, const Sender &send) {
         std::string sub = nameOf(s, t.peerId);
         if (t.peerId == 0) sub = "Telegram";
         sub += " · " + formatDate(t.date);
-        std::string amount = formatStarAmount(t.amount, true) + " \xE2\xAD\x90";
+        std::string amount = formatStarAmount(t.amount, true);
         listRow(ui, starTransactionTitle(t), sub, amount,
                 t.isRefund ? CUI_ICON_REPEAT
                            : (t.incoming() ? CUI_ICON_PLUS_CIRCLE : CUI_ICON_STAR));
@@ -874,7 +883,8 @@ static void drawPaidReaction(cui_ctx *ui, State &s, const Sender &send) {
             cui_button_opts o{};
             o.size = CUI_SIZE_SM;
             o.variant = s.prStars == p ? CUI_BUTTON_PRIMARY : CUI_BUTTON_OUTLINE;
-            std::string l = "\xE2\xAD\x90 " + groupThousands(p);
+            o.icon = CUI_ICON_STAR;
+            std::string l = groupThousands(p);
             if (cui_button_ex(ui, l.c_str(), &o)) {
                 s.prStars = p;
                 s.prSlider = (float)p;
@@ -894,18 +904,19 @@ static void drawPaidReaction(cui_ctx *ui, State &s, const Sender &send) {
         size_t shown = 0;
         for (const auto &r : s.reactors) {
             if (shown++ >= 3) break;
-            std::string who = r.isAnonymous ? "Anonymous" : nameOf(s, r.senderId);
-            if (r.isMe) who += " (you)";
+            std::string who = r.isMe ? std::string("You")
+                              : r.isAnonymous ? std::string("Anonymous")
+                                              : nameOf(s, r.senderId);
             cui_list_item_opts lo{};
             lo.avatar = who.c_str();
-            std::string tr = "\xE2\xAD\x90 " + groupThousands(r.stars);
+            std::string tr = groupThousands(r.stars) + " Stars";
             lo.trailing = tr.c_str();
             cui_list_item_ex(ui, who.c_str(), &lo);
         }
         muted(ui, "Total: " + formatStars(paidReactionTotal(s.reactors)));
     }
     std::string err = paidReactionError(s.prStars, s.balance.stars);
-    muted(ui, "Balance: \xE2\xAD\x90 " + formatStarAmount(s.balance));
+    muted(ui, "Balance: " + formatStarAmount(s.balance) + " Stars");
     if (s.prSent) {
         badge(ui, "Sent " + formatStars(s.prStars), CUI_TONE_SUCCESS);
         return;
@@ -937,7 +948,7 @@ static void drawPaidMedia(cui_ctx *ui, State &s, const Sender &send) {
                                              : std::to_string(s.paidMedia.count) + " photos or videos";
     cui_text_ex(ui, ("Unlock " + what + " for " + formatStars(s.paidMedia.stars) + ".").c_str(), nullptr);
     if (!s.paidMedia.caption.empty()) muted(ui, s.paidMedia.caption);
-    muted(ui, "Balance: \xE2\xAD\x90 " + formatStarAmount(s.balance));
+    muted(ui, "Balance: " + formatStarAmount(s.balance) + " Stars");
     if (!s.paidMedia.locked) {
         badge(ui, "Unlocked", CUI_TONE_SUCCESS);
         return;

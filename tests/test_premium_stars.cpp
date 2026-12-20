@@ -407,7 +407,7 @@ void testPaidMediaAndInvoices() {
         "caption":{"text":""}})");
     CHECK(!pr::parsePaidMedia(unlocked).locked);
     CHECK(!pr::parsePaidMedia(parse(R"({"@type":"messageText"})")).valid);
-    CHECK(telim::messageContentText(pm) == "[Paid media \xE2\xAD\x90" "25] BTS");
+    CHECK(telim::messageContentText(pm) == "[Paid media, 25 Stars] BTS");
 
     Json inv = parse(R"({"@type":"messageInvoice","product_info":{"@type":"productInfo","title":"Hoodie",
         "description":{"@type":"formattedText","text":"Size M","entities":[]},"photo":null},
