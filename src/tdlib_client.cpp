@@ -5,6 +5,7 @@
 
 #include "tdlib_client.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -196,7 +197,34 @@ std::string messageContentText(const Json &content) {
         std::string title = tt ? tt->asString() : "";
         return title.empty() ? "[Checklist]" : "[Checklist] " + title;
     }
-    if (t == "messageCall") return "[Call]";
+    if (t == "messageCall") {
+        // Call entry: kind, outcome and duration (TDLib callDiscardReason*).
+        const Json *v = content.find("is_video");
+        const bool video = v && v->asBool();
+        const Json *r = content.find("discard_reason");
+        const Json *rt = r ? r->find("@type") : nullptr;
+        const std::string reason = rt ? rt->asString() : "";
+        const Json *d = content.find("duration");
+        const int64_t secs = d ? d->asInt() : 0;
+        const char *icon = video ? "\xF0\x9F\x93\xB9 " : "\xF0\x9F\x93\x9E ";
+        const std::string kind = video ? "video call" : "call";
+        if (reason == "callDiscardReasonMissed") return std::string(icon) + "Missed " + kind;
+        if (reason == "callDiscardReasonDeclined") return std::string(icon) + "Declined " + kind;
+        if (reason == "callDiscardReasonDisconnected" && secs <= 0)
+            return std::string(icon) + "Failed " + kind;
+        std::string out = std::string(icon) + (video ? "Video call" : "Call");
+        if (secs > 0) {
+            char buf[32];
+            if (secs >= 3600)
+                std::snprintf(buf, sizeof buf, " (%lld:%02lld:%02lld)", (long long)(secs / 3600),
+                              (long long)(secs / 60 % 60), (long long)(secs % 60));
+            else
+                std::snprintf(buf, sizeof buf, " (%lld:%02lld)", (long long)(secs / 60),
+                              (long long)(secs % 60));
+            out += buf;
+        }
+        return out;
+    }
     if (t == "messageChatAddMembers") return "joined the chat";
     if (t == "messageChatJoinByLink") return "joined via invite link";
     if (t == "messageChatDeleteMember") return "left the chat";

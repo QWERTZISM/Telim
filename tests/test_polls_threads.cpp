@@ -123,6 +123,19 @@ void testPollParsing() {
     CHECK(telim::messageContentText(pc) == "[Poll] Lunch?");
     CHECK(telim::messageContentText(parse(R"({"@type":"messageChecklist","list":{"title":{"text":"Trip"}}})")) ==
           "[Checklist] Trip");
+    // Call entries in history and the chat list.
+    CHECK(telim::messageContentText(parse(
+              R"({"@type":"messageCall","is_video":false,"discard_reason":{"@type":"callDiscardReasonHungUp"},"duration":192})")) ==
+          "\xF0\x9F\x93\x9E Call (3:12)");
+    CHECK(telim::messageContentText(parse(
+              R"({"@type":"messageCall","is_video":true,"discard_reason":{"@type":"callDiscardReasonMissed"},"duration":0})")) ==
+          "\xF0\x9F\x93\xB9 Missed video call");
+    CHECK(telim::messageContentText(parse(
+              R"({"@type":"messageCall","is_video":false,"discard_reason":{"@type":"callDiscardReasonDeclined"},"duration":0})")) ==
+          "\xF0\x9F\x93\x9E Declined call");
+    CHECK(telim::messageContentText(parse(
+              R"({"@type":"messageCall","is_video":false,"discard_reason":{"@type":"callDiscardReasonHungUp"},"duration":3725})")) ==
+          "\xF0\x9F\x93\x9E Call (1:02:05)");
 }
 
 Json messageJson(int64_t chat, int64_t id, const std::string &extra) {

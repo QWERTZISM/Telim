@@ -7426,6 +7426,17 @@ void draw_features(cui_ctx *ui) {
                          .count();
         g_callCtl->tick(g_callsState.activeCall, ms);
         cui_request_redraw(ui);  // timer, levels and video keep moving
+        // Incoming call: repeat the generated ring while it rings.
+        static int64_t s_lastRing = 0;
+        if (g_callsState.activeCall.state == telim::calls::CallState::Ringing &&
+            !g_callsState.activeCall.isOutgoing) {
+            if (ms - s_lastRing >= telim::media::kRingIntervalMs) {
+                s_lastRing = ms;
+                (void)telim::media::playRingTone(g_notify.prefs.volume);
+            }
+        } else {
+            s_lastRing = 0;
+        }
     }
     // Calls: panels guard on their own state (Idle / show* flags).
     telim::calls::drawGroupCallTopBar(ui, g_callsState, g_session, g_td,
@@ -8945,6 +8956,7 @@ int main(int argc, char **argv) {
                 if (mode == "ended") c.needRating = false;
                 if (mode == "rating") g_callsState.rating = 3;
             }
+            if (mode == "minimised") g_callsState.callMinimised = true;
         }
     }
     if (std::getenv("TELIM_DEBUG_CALLS")) {

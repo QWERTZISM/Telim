@@ -94,7 +94,8 @@ target_compile_definitions(telim_tgcalls PUBLIC TGCALLS_USE_STD_OPTIONAL
                            WEBRTC_LINUX WEBRTC_POSIX)
 target_compile_options(telim_tgcalls PRIVATE -w)
 find_package(OpenSSL REQUIRED)
-target_link_libraries(telim_tgcalls PUBLIC tg_owt::tg_owt telim_rnnoise
+find_package(ZLIB REQUIRED)
+target_link_libraries(telim_tgcalls PUBLIC tg_owt::tg_owt telim_rnnoise ZLIB::ZLIB
                       OpenSSL::Crypto OpenSSL::SSL)
 set(TELIM_HAVE_TGCALLS ON)
 message(STATUS "tgcalls ${TELIM_TGCALLS_COMMIT}: live call engine ON")

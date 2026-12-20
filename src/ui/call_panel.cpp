@@ -350,6 +350,50 @@ void ratingSection(cui_ctx *ui, CallsState &state, CallController *ctl) {
 void setCallController(CallController *ctl) { g_controller = ctl; }
 CallController *callController() { return g_controller; }
 
+// Minimised 1:1 call: a slim in-window bar (peer, status/timer, mute,
+// open, hang up) while the panel is folded away.
+void drawCallBar(cui_ctx *ui, CallsState &state, const std::string &name,
+                 CallController *ctl) {
+    Call &call = state.activeCall;
+    cui_box bar{};
+    bar.dir = CUI_ROW;
+    bar.width = CUI_FILL;
+    bar.gap = 10;
+    bar.align = CUI_ALIGN_CENTER;
+    bar.pad_left = bar.pad_right = 14;
+    bar.pad_top = bar.pad_bottom = 6;
+    bar.bg = CUI_COLOR_ACCENT;
+    cui_row_begin(ui, &bar);
+    cui_text_opts to{};
+    to.color = CUI_COLOR_ACCENT_FOREGROUND;
+    to.font = CUI_FONT_MEDIUM;
+    const std::string title =
+        (call.isVideo ? std::string("Video call with ") : std::string("Call with ")) + name;
+    cui_text_ex(ui, title.c_str(), &to);
+    cui_text_opts so{};
+    so.color = CUI_COLOR_ACCENT_FOREGROUND;
+    cui_text_ex(ui, statusLine(call, ctl).c_str(), &so);
+    if (call.muted) cui_text_ex(ui, "Muted", &so);
+    cui_box spacer{};
+    spacer.width = CUI_FILL;
+    cui_row_begin(ui, &spacer);
+    cui_box_end(ui);
+    cui_button_opts bo{};
+    bo.variant = CUI_BUTTON_GHOST;
+    bo.color = CUI_COLOR_ACCENT_FOREGROUND;
+    bo.tooltip = call.muted ? "Unmute" : "Mute";
+    bo.selected = call.muted;
+    if (cui_icon_button_ex(ui, CUI_ICON_MIC, &bo) && ctl) ctl->setMuted(call, !call.muted);
+    bo.selected = false;
+    bo.tooltip = "Open call";
+    if (cui_icon_button_ex(ui, CUI_ICON_MAXIMIZE_2, &bo)) state.callMinimised = false;
+    cui_button_opts ho{};
+    ho.variant = CUI_BUTTON_DANGER;
+    ho.tooltip = "Hang up";
+    if (cui_icon_button_ex(ui, CUI_ICON_PHONE, &ho) && ctl) ctl->hangUp(call);
+    cui_box_end(ui);
+}
+
 bool drawCallPanel(cui_ctx *ui, CallsState &state, data::Session &session,
                    TdClient &, bool mock) {
     Call &call = state.activeCall;
@@ -360,7 +404,7 @@ bool drawCallPanel(cui_ctx *ui, CallsState &state, data::Session &session,
     }
     bool open = true;
     cui_dialog_opts dopts{};
-    dopts.width = 440;
+    dopts.width = 500;  // six round actions (incl. Minimise) fit
     dopts.persistent = true;
     dopts.draggable = true;
     std::string name = peerName(session, call);
@@ -373,6 +417,12 @@ bool drawCallPanel(cui_ctx *ui, CallsState &state, data::Session &session,
     // window (tdesktop keeps the call running; Telim has one window, so
     // the panel stays until the call ends).
     dopts.no_close_button = !ended;
+    // Incoming ring and the ended/rating card always show the full panel.
+    if (ended || call.state == CallState::Ringing) state.callMinimised = false;
+    if (state.callMinimised) {
+        drawCallBar(ui, state, name, ctl);
+        return true;
+    }
     if (!cui_dialog_begin(ui, title, &open, &dopts)) return true;
     if (!open) {
         // Closing never hangs up by itself: an ended call is dismissed,
@@ -585,6 +635,9 @@ bool drawCallPanel(cui_ctx *ui, CallsState &state, data::Session &session,
         }
     } else {
         bool live = call.state == CallState::Ready;
+        if (roundAction(ui, CUI_ICON_MINIMIZE_2, "Minimise", CUI_BUTTON_GHOST,
+                        false, "Fold the call into a bar"))
+            state.callMinimised = true;
         if (roundAction(ui, CUI_ICON_SETTINGS, "Devices", CUI_BUTTON_GHOST,
                         state.showDevices, "Microphone, speaker and camera"))
             state.showDevices = !state.showDevices;

@@ -6,6 +6,7 @@
 // frames and levels, devices and the emoji fingerprint.
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -76,7 +77,9 @@ static void testBase64() {
 static void testProtocol() {
     auto versions = engine::advertisedLibraryVersions();
     CHECK(!versions.empty());
-    CHECK(versions.front() == "14.0.0");  // newest first
+    CHECK(versions.front() == "14.0.0");  // newest first (tgcalls' top)
+    for (size_t i = 1; i < versions.size(); i++)
+        CHECK(std::atoi(versions[i - 1].c_str()) > std::atoi(versions[i].c_str()));
     bool has7 = false, has11 = false;
     for (auto &v : versions) {
         has7 |= v == "7.0.0";
@@ -514,6 +517,50 @@ static void testMockEngine() {
     if (!engine::tgcallsAvailable()) CHECK(engine::createLiveEngine() == nullptr);
 }
 
+// With the tgcalls backend linked: the registry answers, an instance
+// starts from a parsed callStateReady and stops cleanly (no network
+// peer here, so it never reaches Established).
+static void testTgcallsBackend() {
+    if (!engine::tgcallsAvailable()) {
+        std::printf("calls_engine: tgcalls backend not built, skipping its checks\n");
+        return;
+    }
+    auto e = engine::createLiveEngine();
+    CHECK(e != nullptr);
+    if (!e) return;
+    CHECK(std::string(e->backendName()) == "tgcalls");
+    CHECK(e->isLive());
+    auto v = e->libraryVersions();
+    CHECK(!v.empty());
+    CHECK(v == engine::advertisedLibraryVersions());
+    CHECK(e->maxLayer() >= 92);
+    engine::EngineConfig cfg;
+    std::string err;
+    std::string versions = "\"" + v.front() + "\"";
+    CHECK(parseReadyState(parse(readyJson(versions.c_str())), true, false, v,
+                          cfg, err));
+    CHECK(cfg.version == v.front());
+    CHECK(e->start(cfg));
+    CHECK(e->state() == engine::EngineState::Connecting);
+    engine::EngineFinalState fin = e->stop();
+    CHECK(e->state() == engine::EngineState::Stopped);
+    (void)fin;
+    // Forced silent audio device (what a machine without a sound server
+    // gets): the call still starts and stops instead of aborting.
+    setenv("TELIM_CALLS_FAKE_AUDIO", "1", 1);
+    auto ef = engine::createLiveEngine();
+    CHECK(ef->start(cfg));
+    CHECK(ef->state() == engine::EngineState::Connecting);
+    (void)ef->stop();
+    CHECK(ef->state() == engine::EngineState::Stopped);
+    unsetenv("TELIM_CALLS_FAKE_AUDIO");
+    // A wrong-size key is refused before tgcalls sees it.
+    auto e2 = engine::createLiveEngine();
+    cfg.encryptionKey.resize(10);
+    CHECK(!e2->start(cfg));
+    CHECK(e2->lastError().find("key") != std::string::npos);
+}
+
 // ---------------------------------------------------------- devices
 static void testDevices() {
     auto l = devices::mockLists();
@@ -574,6 +621,7 @@ int main() {
     testNoEngine();
     testMockWalk();
     testMockEngine();
+    testTgcallsBackend();
     testDevices();
     testFingerprint();
     std::printf("calls_engine: %d checks, %d failures\n", g_checks, g_failures);

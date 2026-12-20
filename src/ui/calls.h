@@ -566,6 +566,7 @@ struct CallsState {
     bool showHistory = false;
     bool showGroupPanel = false;   // full group-call panel open
     bool showTopBar = false;       // slim in-window bar (group call live)
+    bool callMinimised = false;    // 1:1 panel folded into the call bar
     bool showSettings = false;     // group-call settings box
     bool showInvite = false;       // group-call invite box
     bool showRecording = false;    // recording start box

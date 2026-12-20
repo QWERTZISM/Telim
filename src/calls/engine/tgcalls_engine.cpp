@@ -17,7 +17,9 @@
 
 #include "calls/engine/call_engine.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -35,6 +37,10 @@
 #include "api/video/video_frame.h"
 #include "api/video/video_sink_interface.h"
 #include "libyuv.h"
+#include "FakeAudioDeviceModule.h"
+#include "api/audio/create_audio_device_module.h"
+#include "api/environment/environment_factory.h"
+#include "modules/audio_device/include/audio_device.h"
 
 namespace telim::calls::engine {
 
@@ -48,6 +54,37 @@ bool registerImplementations() {
         return true;
     }();
     return done;
+}
+
+// Audio device for a call. Prefers the platform device (PulseAudio, or
+// PipeWire through its Pulse server, falling back to ALSA inside WebRTC).
+// When nothing answers (no sound server, no cards: headless sessions, CI,
+// containers) WebRTC's voice engine would abort in adm_helpers::Init, so the
+// call falls back to tgcalls' FakeAudioDeviceModule: silence in, discard out.
+// TELIM_CALLS_FAKE_AUDIO=1 forces the fake device.
+std::function<webrtc::scoped_refptr<webrtc::AudioDeviceModule>(webrtc::TaskQueueFactory *)>
+audioDeviceModuleCreator(std::atomic<bool> *usedFake) {
+    return [usedFake](webrtc::TaskQueueFactory *factory)
+               -> webrtc::scoped_refptr<webrtc::AudioDeviceModule> {
+        const char *force = std::getenv("TELIM_CALLS_FAKE_AUDIO");
+        const bool forceFake = force && *force && *force != '0';
+        if (!forceFake) {
+            auto adm = webrtc::CreateAudioDeviceModule(
+                webrtc::CreateEnvironment(),
+                webrtc::AudioDeviceModule::kPlatformDefaultAudio);
+            if (adm && adm->Init() == 0 &&
+                (adm->PlayoutDevices() > 0 || adm->RecordingDevices() > 0)) {
+                if (usedFake) *usedFake = false;
+                return adm;
+            }
+            if (adm) adm->Terminate();
+        }
+        if (usedFake) *usedFake = true;
+        std::fprintf(stderr, "telim: no audio device answered, call uses a silent "
+                             "audio device\n");
+        return tgcalls::FakeAudioDeviceModule::Creator(
+            nullptr, nullptr, tgcalls::FakeAudioDeviceModule::Options())(factory);
+    };
 }
 
 std::string hexOf(const std::vector<uint8_t> &bytes) {
@@ -99,9 +136,24 @@ public:
     bool isLive() const override { return true; }
     std::vector<std::string> libraryVersions() const override {
         registerImplementations();
-        auto v = tgcalls::Meta::Versions();
-        // Newest first, like the official clients.
-        std::vector<std::string> out(v.rbegin(), v.rend());
+        auto out = tgcalls::Meta::Versions();
+        // Newest first, like the official clients (registration order
+        // is not version order).
+        auto key = [](const std::string &v) {
+            std::vector<int> parts;
+            size_t i = 0;
+            while (i < v.size()) {
+                parts.push_back(std::atoi(v.c_str() + i));
+                size_t dot = v.find('.', i);
+                if (dot == std::string::npos) break;
+                i = dot + 1;
+            }
+            return parts;
+        };
+        std::sort(out.begin(), out.end(),
+                  [&](const std::string &a, const std::string &b) {
+                      return key(a) > key(b);
+                  });
         return out;
     }
     int32_t maxLayer() const override {
@@ -270,6 +322,7 @@ public:
                     push(std::move(e));
                 },
         };
+        d.createAudioDeviceModule = audioDeviceModuleCreator(&fakeAudio_);
         instance_ = tgcalls::Meta::Create(config.version, std::move(d));
         if (!instance_) {
             setError("tgcalls has no implementation for version " +
@@ -402,6 +455,7 @@ private:
     std::vector<EngineEvent> events_;
     std::string error_;
     std::string logPath_;
+    std::atomic<bool> fakeAudio_{false};
     std::atomic<EngineState> state_{EngineState::Idle};
     bool muted_ = false;
     std::unique_ptr<tgcalls::Instance> instance_;
