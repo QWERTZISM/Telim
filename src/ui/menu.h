@@ -96,6 +96,14 @@ enum class MenuAction {
     kRetractVote = 40,       // setPollAnswer with no options
     kStopPoll = 41,          // stopPoll (confirm)
     kPollResults = 42,       // getPollVoters dialog
+    // Batch 13: Premium / Stars / payments.
+    kPayInvoice = 43,        // invoice message -> checkout
+    kViewReceipt = 44,       // paid invoice -> getPaymentReceipt
+    kSendStars = 45,         // paid reaction on a channel post
+    kUnlockPaidMedia = 46,   // paid media -> Stars checkout
+    kGiveawayInfo = 47,      // giveaway message -> getGiveawayInfo
+    kUseGiftCode = 48,       // premium gift code message
+    kBoosts = 49,            // chat menu: boost status / boost
 };
 
 // What the chat menu may offer for one chat, from its type and the

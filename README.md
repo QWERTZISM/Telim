@@ -188,6 +188,30 @@ an overlay panel and then a single pane on smaller windows.
   reduced motion, chat backgrounds (your Telegram backgrounds, a colour
   or a gradient) and resizable, remembered column widths
 
+**Premium, Stars and business**
+- Telegram Premium: your status, the full feature list, and subscribing
+  on Telegram's payment page, which opens in your browser
+- Premium gift codes: check a code or a `t.me/giftcode` link and
+  activate it; giveaway details on giveaway posts (whether you take
+  part, the results and your prize); admins can start prepaid giveaways
+- Gift Premium to someone, paid with Stars
+- Stars: your balance and full transaction history (all, incoming,
+  outgoing, refunds marked), subscriptions you pay in Stars with cancel,
+  renew and rejoin, and Stars packages that open Telegram's purchase
+  page in your browser
+- Send Stars on channel posts (paid reactions) with amount presets, an
+  anonymous option and the top senders
+- Unlock paid photos and videos with Stars
+- Boosts for channels and groups: level and progress, what the next
+  level unlocks, your boost link, boosting with your Premium boosts, and
+  the boosters list and gift-code boosts for admins
+- Telegram Business: chat links (create, edit, copy, delete), a
+  connected chatbot, quick replies, greeting and away messages, and
+  opening hours ("Open now") and location on business profiles
+- Payments in bot chats: invoices with a Pay button and receipts;
+  Stars invoices are paid from your balance, and card providers that use
+  their own payment page open it in your browser
+
 **Desktop integration**
 - Desktop notifications for new messages with the sender and a preview
   (or hidden), one notification per chat that updates as messages

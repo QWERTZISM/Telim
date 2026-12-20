@@ -5,8 +5,8 @@ user-facing overview is the [README](../README.md).
 
 - [Working on Telim](#working-on-telim) — build, tests, dev overrides,
   conventions
-- [Calls batch 12](#calls-batch-12--11-voice-and-video-calls-on-tgcalls-20-dec-2026)
-  — the latest tranche; batches 11 to 1 follow it
+- [Premium batch 13](#premium-batch-13--premium-stars-boosts-business-payments-21-dec-2026)
+  — the latest tranche; batches 12 to 1 follow it
 - [Development history](#development-history) — the earlier phase
   reports, moved here verbatim from the README (16 Dec 2026), with
   correction notes where a claim turned out to be wrong
@@ -55,6 +55,155 @@ specific screen at startup for screenshots, e.g.
 `TELIM_LANG=fa|ru|en` (see `main()`
 in `src/main.cpp` for the full list). The theme is read from
 `~/.config/telim/fluid.conf` (`dark=1` for dark screenshots).
+
+## Premium batch 13 — Premium, Stars, boosts, business, payments (21 Dec 2026)
+
+Branch `feature/premium-stars-business`, cut from `main` at `09c8d5f`
+(after PR #18). Implements roadmap batch 13. tdesktop's
+`settings_premium`, `settings_credits`, `gift_premium_box`, channel
+boosts, `settings/business/*` and paid-reaction code were read as
+behaviour reference only; no code copied.
+
+**Design.** `src/ui/premium.{h,cpp}` is pure logic (json.h only):
+parsed models, TDLib request builders, Star amount / price / opening
+hours formatting and the browser hand-off URLs. `src/ui/premium_view.{h,cpp}`
+holds the dialog state (`telim::premium::State`), the `@extra`-matched
+response router (`applyFrame`) and the CUI dialogs. `main.cpp` hosts the
+dialogs (`drawPremiumHost`) and carries out what they hand back: a URL
+for the system browser, an invoice for the existing checkout
+(`payments.h`), a receipt to show, a link to copy.
+
+**Landed:**
+
+- **Premium:** Premium dialog with status (badge when active), the
+  feature list (`getPremiumFeatures`, a built-in list until it answers),
+  subscription price per month from `getPremiumState` payment options.
+  **Subscribing is an external hand-off:** the option's
+  `payment_link` (InternalLinkType) is turned into an https URL with
+  `getInternalLink(is_http=true)` and opened in the system browser;
+  without a link (or in mock) `https://t.me/premium` opens. Telim never
+  sees card data for Premium.
+- **Gift codes:** check (`checkPremiumGiftCode`) and apply
+  (`applyPremiumGiftCode`) with from / to / duration / date, used /
+  for-someone-else states and friendly errors; `t.me/giftcode/<code>`,
+  `telegram.me/giftcode/<code>` and `tg://giftcode?slug=` links open the
+  box in-app instead of the browser; `messagePremiumGiftCode` has an
+  "Open gift code" action.
+- **Giveaways:** `messageGiveaway` / `messageGiveawayWinners` get a
+  "Giveaway details" action (`getGiveawayInfo`: participating, not
+  eligible and why, ended, won with the gift code or Stars, refunded).
+  Admins see prepaid giveaways in the boosts dialog and can start one
+  (`launchPrepaidGiveaway`: end date, only new members, public winners,
+  extra prize; validated before sending).
+- **Gift Premium with Stars:** options from
+  `getPremiumGiftPaymentOptions` (Star-priced ones only), recipient =
+  the open private chat, optional message; a short balance sends you to
+  Buy Stars.
+- **Stars:** balance (`starAmount` incl. nanostars), transaction history
+  with All / Incoming / Outgoing (`getStarTransactions`, paging by
+  `next_offset`, newest first, titled per `starTransactionType*`,
+  refunds marked "Refund:"), live balance from `updateOwnedStarCount`;
+  subscriptions (`getStarSubscriptions`) with Cancel / Renew
+  (`editStarSubscription`) and Rejoin for expired channel subscriptions
+  (`reuseStarSubscription`).
+- **Buying Stars is an external hand-off:** packages from
+  `getStarPaymentOptions`; choosing one asks TDLib for the
+  `internalLinkTypeStarPurchase` https link and opens it in the browser
+  (fallback `https://fragment.com/stars/buy`).
+- **Paid reactions:** "Send Stars" on other people's channel posts:
+  presets 1–2,500 plus a slider (max 10,000 per call), anonymous toggle,
+  top senders from `paid_reactors`; sends
+  `addPendingPaidMessageReaction` then
+  `commitPendingPaidMessageReactions` at once (no undo window, unlike
+  tdesktop); `BALANCE_TOO_LOW` opens Buy Stars. The paid total is kept on
+  the message (`Message::paidReactionStars`).
+- **Paid media:** `messagePaidMedia` reads "[Paid media, 25 Stars] caption" in
+  history; "Unlock with Stars" opens the Stars checkout
+  (`getPaymentForm` with `inputInvoiceMessage`, i.e. the existing
+  payments flow).
+- **Boosts:** chat menu "Boosts" for channels and groups: level,
+  progress to the next level, premium subscribers, next-level features
+  (`getChatBoostLevelFeatures`), copy boost link, Boost
+  (`getAvailableChatBoostSlots` → free slot, else the soonest-expiring
+  one not on cooldown → `boostChat`); admins get Boosters and Gift codes
+  tabs (`getChatBoosts`).
+- **Business** (Settings › Business): chat links list / create / edit /
+  delete / copy; connected chatbot get / connect (by bot id, reply
+  right) / disconnect; quick replies list / add / rename / delete
+  (`updateQuickReplyShortcut*` keep the list current); greeting
+  (shortcut + inactivity 7–365 days) and away (shortcut, always or
+  outside opening hours, offline only) messages. Opening hours and
+  location show on business profiles in the info panel ("Open now",
+  one line per day, intervals across midnight and the week split
+  correctly).
+- **Payments:** `messageInvoice` reads "[Invoice] title"; "Pay" opens an
+  invoice card then the existing checkout (Stripe / SmartGlocal card
+  form, shipping and order info, saved info; see limits); "View receipt" for paid
+  invoices (`getPaymentReceipt`). The checkout's provider page
+  (non-native providers, 3-D Secure) is now an "Open payment page in
+  browser" hand-off instead of a webview placeholder.
+- Settings › Telegram Premium, Settings › Credits › Stars and the
+  Business rows open these dialogs instead of disabled rows.
+- History text for `messageGiveaway*`, `messagePremiumGiftCode`,
+  `messageGiftedPremium`, `messageGiftedStars`, `messageGift`,
+  `messagePaymentSuccessful`, `messageChatBoost`.
+- Dev hook `TELIM_DEBUG_PREMIUM=<premium|giftcode|giveaway|stars|
+  subscriptions|buystars|paidreaction|paidmedia|boosts|business|chatbot|
+  quickreplies|greeting|away|giftpremium|launchgiveaway|invoice|receipt>`
+  opens the dialog over mock data (`premium::seedMock`).
+
+**Tests:** `tests/test_premium_stars.cpp` (CTest `premium_stars`, 311
+checks): every request shape above, parsing of premiumState /
+features / gift code info / giveaway info / star transactions /
+subscriptions / payment options / paid reactors / boost status, list and
+slots / level features / business links / connected bot / quick replies
+/ opening hours / invoice and paid media; Star amount and price
+formatting; hand-off and link URLs (and refusal of non-http ones); boost
+slot choice; state transitions (requests sent once, answers consumed by
+`@extra`, unknown `@extra` ignored, observed updates not consumed,
+BALANCE_TOO_LOW → Buy Stars, mock never sends); menu entries for
+invoices, paid media, giveaways, gift codes, paid reactions and boosts;
+`messageContentText` for the new content types; every debug value.
+Mock build: 56/56 CTest suites pass.
+
+**Screenshots** (mock, 1440x900, `TELIM_DEBUG_PREMIUM`, build dir
+`shots/batch13/`): premium, giftcode, stars, stars_dark, paidreaction,
+boosts, business (chat links), invoice. Fixed from them: the ⭐ emoji
+has no glyph in the UI font, so the star is drawn as an icon and amounts
+say "Stars"; Stars action buttons no longer truncate; "You (you)" in top
+senders.
+
+**Hand-offs (not in-app):** Premium subscription, buying Stars, and
+card entry for non-Stripe/SmartGlocal providers and 3-D Secure all open
+the browser. Telim does not see whether the browser purchase finished;
+the new balance / Premium state arrives through TDLib updates.
+
+**Limits / not verified:**
+
+- Nothing was run against a live Telegram account: every live request
+  shape is checked against td_api.tl (1.8.72) only.
+- The Stripe / SmartGlocal HTTPS tokenisation clients from the payments
+  tranche are still not wired (card validation and credential JSON
+  exist); until they are, a Stripe / SmartGlocal card payment cannot be
+  completed live (those providers have no page to hand off to).
+- The fallback Stars URL (`fragment.com/stars/buy`) and the
+  `t.me/premium` fallback are public pages, not deep links into a
+  checkout.
+- Paid reactions commit immediately; there is no undo window, and the
+  reaction chip row does not show a ⭐ chip yet (the total is on the
+  message and in the dialog).
+- The connected-bot picker takes a numeric bot id (no username search),
+  and the bot gets reply + read rights only.
+- Quick replies: list / add (single text message) / rename / delete;
+  editing a shortcut's messages, media messages and "/" completion in
+  the composer are not done (the matcher `matchQuickReplies` exists and
+  is tested).
+- "Open now" uses the device's UTC offset, not the business's time
+  zone (no tz database lookup).
+- Stars gifts (`messageGift`, sending gifts) are shown as text only;
+  gift sending, upgrades and transfers are not built.
+- Giveaway launch covers prepaid giveaways only; buying a new giveaway
+  is a payment-form flow not built here.
 
 ## Calls batch 12 — 1:1 voice and video calls on tgcalls (20 Dec 2026)
 

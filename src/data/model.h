@@ -323,6 +323,14 @@ struct Message {
     bool hasReplyInfo = false;
     int replyCount = 0;
     bool isChannelPost = false;
+    // Batch 13: commerce content kept raw for the premium module
+    // (messageInvoice / messagePaidMedia / messageGiveaway /
+    // messageGiveawayWinners / messagePremiumGiftCode), and the paid
+    // reaction total from interaction_info.reactions.paid_reactors.
+    std::string commerceKind;   // "invoice"|"paidMedia"|"giveaway"|"giftCode"|""
+    std::string commerceJson;   // the content object (dump), "" otherwise
+    int64_t paidReactionStars = 0;
+    std::string reactionsJson;  // messageReactions (dump) when paid reactors exist
     bool hasMedia() const { return !media.kind.empty(); }
     bool isPhoto() const { return media.kind == "photo"; }
     bool isVideo() const { return media.kind == "video"; }
@@ -335,6 +343,9 @@ struct Message {
 // (older schema). Return false when the object is not one.
 bool parsePoll(const Json &poll, Message::Poll &out);
 bool parseChecklist(const Json &checklist, Message::Checklist &out);
+// Batch 13: commerce content and paid reactions on a message.
+void setCommerce(Message &m, const Json &content);
+void setPaidReactions(Message &m, const Json &reactions);
 
 struct Chat {
     int64_t id = 0;
@@ -632,6 +643,7 @@ struct PeerFull {
     std::string businessLocation;  // business_info.location.address
     std::string businessHours;     // "09:00–18:00" summary, "" when none
     bool hasBusinessInfo = false;
+    std::string businessHoursJson;  // businessOpeningHours (dump), batch 13
     // Largest chatPhoto size file id (fullInfo.photo.sizes[].photo.id,
     // chatPhoto :1152) — the file_id reportChatPhoto (:17713) takes;
     // 0 = no full photo known yet.

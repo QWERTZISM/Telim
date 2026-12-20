@@ -3,6 +3,8 @@
 
 #include "ui/payments.h"
 
+#include <cui/cui_app.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -1532,8 +1534,23 @@ void drawPaymentWebview(cui_ctx *ui, PaymentState &state, ApiWrap &api,
                         bool mock) {
     const PaymentForm &form = state.checkout.form;
     cui_heading(ui, "Provider page", 2);
-    note(ui, "The provider's card page would open in an embedded webview "
-             "here. CUI has no webview host yet (TODO P3).");
+    // Batch 13: no webview — the provider's page (or the 3-D Secure
+    // verification page) opens in the system browser. The payment is
+    // confirmed by the provider; Telim learns the result from the
+    // messagePaymentSuccessful service message.
+    note(ui, "This provider takes card details on its own page. It opens "
+             "in your browser; come back here when you're done.");
+    {
+        std::string handOff = !state.checkout.verificationUrl.empty()
+                                  ? state.checkout.verificationUrl
+                                  : form.providerUrl;
+        bool okUrl = handOff.rfind("https://", 0) == 0;
+        cui_button_opts bo{};
+        bo.variant = CUI_BUTTON_PRIMARY;
+        bo.disabled = !okUrl;
+        if (cui_button_ex(ui, "Open payment page in browser", &bo) && okUrl)
+            cui_app_open_url(handOff.c_str());
+    }
     if (!form.providerUrl.empty())
         cui_label(ui, form.providerUrl.c_str());
     if (!form.tokenizeUrl.empty())

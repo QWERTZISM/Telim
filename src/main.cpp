@@ -95,6 +95,7 @@
 #include "ui/news.h"
 #include "ui/passport.h"
 #include "ui/payments.h"
+#include "ui/premium_view.h"
 #include "ui/player_bar.h"
 #include "ui/qr.h"
 #include "ui/settings.h"
@@ -1659,6 +1660,8 @@ telim::inline_bots::InlineBotsState g_inlineBotsState;
 telim::tgw::TgwState g_tgwState;
 telim::passport::PassportState g_passportState;
 telim::payments::PaymentState g_paymentState;
+// Batch 13: Premium / Stars / boosts / business / paid content dialogs.
+telim::premium::State g_premium;
 telim::iv::IvState g_ivState;
 telim::exporter::ExportState g_exportState;
 telim::info::StatsPageState g_statsPageState;
@@ -1951,6 +1954,8 @@ void applyUpdates(const std::vector<Json> &updates) {
         // Batch 10: translation / transcription / sponsored answers and
         // bot info / callback / inline answers (observed updates pass).
         if (telim::msgx::applyFrame(g_msgx, frame)) continue;
+        // Batch 13: Premium / Stars / boosts / business answers.
+        if (telim::premium::applyFrame(g_premium, frame)) continue;
         if (telim::bots::applyFrame(
                 g_bots, frame,
                 (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2685,6 +2690,34 @@ fluid::FluidInspectorData buildInspectorData(cui_ctx *ui,
     const telim::data::PeerFull *full = g_session.peerFull(chat.id);
     if (full) {
         d.details = full->bio.c_str();
+        // Batch 13: business opening hours and location on the profile.
+        static std::string bizDetails;
+        if (full->hasBusinessInfo) {
+            bizDetails = full->bio;
+            if (!full->businessHoursJson.empty()) {
+                telim::Json oh;
+                if (telim::jsonParse(full->businessHoursJson, oh)) {
+                    telim::premium::OpeningHours h = telim::premium::parseOpeningHours(&oh);
+                    std::tm lt{};
+                    std::time_t now = std::time(nullptr);
+                    localtime_r(&now, &lt);
+                    // The business's own time zone is not resolvable
+                    // offline; the device's offset is used (see docs).
+                    bool open = telim::premium::isOpenAt(
+                        h, telim::premium::minuteOfWeek((int64_t)now, (int32_t)lt.tm_gmtoff));
+                    if (!bizDetails.empty()) bizDetails += "\n\n";
+                    bizDetails += open ? "Open now" : "Closed now";
+                    if (!h.timeZone.empty()) bizDetails += " (" + h.timeZone + ")";
+                    for (const auto &line : telim::premium::formatOpeningHours(h))
+                        bizDetails += "\n" + line;
+                }
+            }
+            if (!full->businessLocation.empty()) {
+                if (!bizDetails.empty()) bizDetails += "\n\n";
+                bizDetails += "\xF0\x9F\x93\x8D " + full->businessLocation;
+            }
+            d.details = bizDetails.c_str();
+        }
         if (!full->usernames.empty())
             d.username = full->usernames.front().c_str();
         // Admin/creator: the mock marks group chats as manageable.
@@ -3403,10 +3436,132 @@ void executeChatPlan(const telim::chat_actions::Plan &plan) {
 // Execute one chat context-menu action (menu::MenuAction), returned by
 // the dialogs module: destructive rows open the Fluid confirmation, the
 // mute row opens the duration picker, everything else runs its plan.
+// Batch 13: open the boosts dialog for a channel or group.
+void openBoostsFor(const telim::data::Chat &chat) {
+    std::string username;
+    if (const telim::data::Peer *p = g_session.peer(chat.id)) username = p->username;
+    telim::premium::openBoosts(g_premium, chat.id, chat.title, chat.kind == "Channel",
+                               username, telim::admin::canManage(chat), g_mock,
+                               batch10Sender());
+}
+
+// Batch 13: message actions on invoices, paid media, giveaways, gift
+// codes and paid reactions. The raw content is kept on the message.
+void executePremiumMessageAction(cui_ctx *ui, telim::menu::MenuAction act,
+                                 int64_t chatId, int64_t messageId) {
+    using telim::menu::MenuAction;
+    const telim::data::Chat *c = g_session.chat(chatId);
+    const telim::data::Message *m =
+        c ? telim::history::findMessageInWindow(*c, messageId) : nullptr;
+    if (!c || !m) return;
+    telim::Json content;
+    if (!m->commerceJson.empty()) telim::jsonParse(m->commerceJson, content);
+    auto send = batch10Sender();
+    switch (act) {
+        case MenuAction::kPayInvoice:
+        case MenuAction::kViewReceipt: {
+            telim::premium::InvoiceMessage inv = telim::premium::parseInvoiceMessage(content);
+            telim::premium::openInvoice(g_premium, chatId, messageId, inv, g_mock);
+            break;
+        }
+        case MenuAction::kUnlockPaidMedia:
+            telim::premium::openPaidMedia(g_premium, chatId, messageId,
+                                          telim::premium::parsePaidMedia(content), g_mock);
+            break;
+        case MenuAction::kGiveawayInfo: {
+            std::string prize;
+            int32_t winners = 0;
+            if (const telim::Json *w = content.find("winner_count")) winners = (int32_t)w->asInt();
+            if (const telim::Json *pr = content.find("prize"); pr && pr->isObject()) {
+                if (pr->tdType() == "giveawayPrizeStars")
+                    prize = telim::premium::formatStars(pr->find("star_count") ? pr->find("star_count")->asInt() : 0);
+                else
+                    prize = telim::premium::monthsLabel(pr->find("month_count") ? (int32_t)pr->find("month_count")->asInt() : 0) +
+                            " of Telegram Premium";
+            }
+            telim::premium::openGiveaway(g_premium, chatId, messageId, c->title, prize, winners,
+                                         g_mock, send);
+            break;
+        }
+        case MenuAction::kUseGiftCode: {
+            const telim::Json *code = content.find("code");
+            telim::premium::openGiftCode(g_premium, code ? code->asString() : "", g_mock, send);
+            break;
+        }
+        case MenuAction::kSendStars: {
+            telim::Json reactions;
+            if (!m->reactionsJson.empty()) telim::jsonParse(m->reactionsJson, reactions);
+            telim::premium::openPaidReaction(
+                g_premium, chatId, messageId, c->title,
+                telim::premium::parsePaidReactors(&reactions), g_mock, send);
+            break;
+        }
+        default:
+            break;
+    }
+    (void)ui;
+}
+
+// Batch 13: draw the dialogs and carry out what they hand back.
+void drawPremiumHost(cui_ctx *ui) {
+    using namespace telim;
+    if (g_session.myUserId() != 0) g_premium.myUserId = g_session.myUserId();
+    if (g_session.isPremium()) g_premium.isPremium = true;
+    if (const telim::data::Chat *cur = g_session.chat(g_selectedChatId);
+        cur && cur->kind == "Chat" && !g_premium.open) {
+        g_premium.giftUserId = cur->id;
+        g_premium.giftUserName = cur->title;
+    }
+    for (const auto &c : g_session.chats())
+        if (!g_premium.names.count(c.id)) g_premium.names[c.id] = c.title;
+    if (premium::Screen req = premium::takeRequestedScreen(); req != premium::Screen::None) {
+        if (g_mock && !g_premium.mock) premium::seedMock(g_premium);
+        premium::openScreen(g_premium, req, g_mock, batch10Sender());
+    }
+    premium::draw(ui, g_premium, batch10Sender(), g_mock);
+    if (!g_premium.toast.empty()) {
+        if (g_premium.toast.rfind("copy:", 0) == 0) {
+            std::string v = g_premium.toast.substr(5);
+            cui_set_clipboard_text(ui, v.c_str());
+            cui_toast_ex(ui, "Link copied", nullptr);
+        } else {
+            cui_toast_ex(ui, g_premium.toast.c_str(), nullptr);
+        }
+        g_premium.toast.clear();
+    }
+    if (!g_premium.handOffUrl.empty()) {
+        std::string url = g_premium.handOffUrl;
+        g_premium.handOffUrl.clear();
+        if (premium::isHandOffUrl(url)) openExternalUrl(ui, url);
+    }
+    if (g_premium.payMessageId != 0) {
+        int64_t chat = g_premium.payChatId, msg = g_premium.payMessageId;
+        g_premium.payChatId = g_premium.payMessageId = 0;
+        if (g_mock) {
+            if (g_premium.screen == premium::Screen::PaidMedia)
+                payments::seedMockStarsPayment(g_paymentState);
+            else
+                payments::seedMockPayment(g_paymentState);
+        } else {
+            payments::openPayment(g_paymentState, payments::buildInputInvoiceMessage(chat, msg));
+        }
+    }
+    if (g_premium.receiptMessageId != 0) {
+        int64_t chat = g_premium.receiptChatId, msg = g_premium.receiptMessageId;
+        g_premium.receiptChatId = g_premium.receiptMessageId = 0;
+        if (g_mock) payments::seedMockPayment(g_paymentState);
+        payments::openPaymentReceipt(g_paymentState, chat, msg);
+    }
+}
+
 void executeChatMenuAction(cui_ctx *ui, int action, int64_t chatId) {
     using telim::menu::MenuAction;
     telim::data::Chat *chat = g_session.chat(chatId);
     if (!chat) return;
+    if (static_cast<MenuAction>(action) == MenuAction::kBoosts) {
+        openBoostsFor(*chat);
+        return;
+    }
     auto act = static_cast<MenuAction>(action);
     telim::chat_actions::ConfirmKind ck =
         telim::chat_actions::confirmKindFor(act);
@@ -3867,6 +4022,14 @@ void executeMessageMenuAction(cui_ctx *ui, int action, int64_t chatId,
             break;
         case MenuAction::kPollResults:
             telim::polls::openVoters(g_pollVoters, chatId, messageId);
+            break;
+        case MenuAction::kPayInvoice:
+        case MenuAction::kViewReceipt:
+        case MenuAction::kUnlockPaidMedia:
+        case MenuAction::kGiveawayInfo:
+        case MenuAction::kUseGiftCode:
+        case MenuAction::kSendStars:
+            executePremiumMessageAction(ui, act, chatId, messageId);
             break;
         case MenuAction::kStopPoll:
             g_stopPollChatId = chatId;
@@ -7484,6 +7647,7 @@ void draw_features(cui_ctx *ui) {
                                         g_api, g_mock);
     telim::payments::drawPaymentsDialog(ui, g_paymentState, g_session,
                                         g_api, g_mock);
+    drawPremiumHost(ui);
     // Boxes group C: story drafts/privacy, reactions settings, star
     // gift, sticker creator, future owner (each guards on its own
     // state.open).
@@ -8043,6 +8207,12 @@ void openExternalUrl(cui_ctx *ui, const std::string &url) {
             cui_toast_ex(ui, "Bot links need a live connection", nullptr);
             return;
         }
+    }
+    // Batch 13: t.me/giftcode/<code> opens the gift code box in-app.
+    if (std::string code = telim::premium::parseGiftCodeLink(url); !code.empty()) {
+        if (g_mock && !g_premium.mock) telim::premium::seedMock(g_premium);
+        telim::premium::openGiftCode(g_premium, code, g_mock, batch10Sender());
+        return;
     }
     if (!telim::richtext::isOpenableUrl(url)) return;
     const char *argv[] = {"xdg-open", url.c_str(), nullptr};
@@ -9192,6 +9362,14 @@ int main(int argc, char **argv) {
     }
     // TELIM_DEBUG_PAYMENT=1 seeds a mock checkout; =stars seeds the
     // Stars box; =receipt seeds a checkout and opens its receipt.
+    // Batch 13: TELIM_DEBUG_PREMIUM=<premium|giftcode|giveaway|stars|
+    // subscriptions|buystars|paidreaction|paidmedia|boosts|business|
+    // chatbot|quickreplies|greeting|away|giftpremium|launchgiveaway|
+    // invoice|receipt> opens that dialog over mock data.
+    if (const char *pv = std::getenv("TELIM_DEBUG_PREMIUM"); pv && *pv) {
+        if (!telim::premium::openDebug(g_premium, pv, batch10Sender()))
+            std::fprintf(stderr, "TELIM_DEBUG_PREMIUM: unknown value %s\n", pv);
+    }
     if (const char *pm = std::getenv("TELIM_DEBUG_PAYMENT")) {
         std::string m = pm;
         if (m == "stars") {

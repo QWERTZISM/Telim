@@ -195,6 +195,10 @@ Menu chatContextMenu(const data::Chat &chat, const ChatMenuContext &ctx) {
     if (chat.canBeReported && chat.hasPhoto)
         menu.items.push_back(item(i18n::trc("telim_menu_report_photo"), MenuAction::kReportPhoto,
                                   CUI_ICON_FLAG, true, false, "flag"));
+    // Batch 13: boosts (status, link, boost) for channels and groups.
+    if (chat.kind == "Channel" || chat.kind == "Group")
+        menu.items.push_back(item(i18n::trc("telim_menu_boosts"), MenuAction::kBoosts,
+                                  CUI_ICON_ZAP, true, false, nullptr));
     // Destructive group, after a separator. Each row opens a Fluid
     // confirmation (chat_actions.h); nothing is deleted from here.
     bool anyDanger = rights.canClearHistory || rights.canDeleteChat ||
@@ -326,6 +330,35 @@ Menu messageContextMenu(const data::Message &msg, bool mine,
             menu.items.push_back(item(msg.poll.quiz ? i18n::trc("telim_menu_stop_quiz") : i18n::trc("telim_menu_stop_poll"),
                                       MenuAction::kStopPoll, CUI_ICON_CIRCLE_X,
                                       true, true, nullptr));
+    }
+    // Batch 13: commerce actions and paid reactions.
+    if (msg.id > 0 && !msg.scheduled) {
+        if (msg.commerceKind == "invoice") {
+            bool paid = msg.commerceJson.find("\"receipt_message_id\":0") ==
+                            std::string::npos &&
+                        msg.commerceJson.find("\"receipt_message_id\"") !=
+                            std::string::npos;
+            menu.items.push_back(item(paid ? i18n::trc("telim_menu_view_receipt")
+                                           : i18n::trc("telim_menu_pay_invoice"),
+                                      paid ? MenuAction::kViewReceipt : MenuAction::kPayInvoice,
+                                      CUI_ICON_CREDIT_CARD, true, false, nullptr));
+        } else if (msg.commerceKind == "paidMedia") {
+            menu.items.push_back(item(i18n::trc("telim_menu_unlock_media"),
+                                      MenuAction::kUnlockPaidMedia, CUI_ICON_LOCK,
+                                      true, false, nullptr));
+        } else if (msg.commerceKind == "giveaway") {
+            menu.items.push_back(item(i18n::trc("telim_menu_giveaway_info"),
+                                      MenuAction::kGiveawayInfo, CUI_ICON_GIFT,
+                                      true, false, nullptr));
+        } else if (msg.commerceKind == "giftCode") {
+            menu.items.push_back(item(i18n::trc("telim_menu_use_gift_code"),
+                                      MenuAction::kUseGiftCode, CUI_ICON_GIFT,
+                                      true, false, nullptr));
+        }
+        if (msg.isChannelPost && !mine)
+            menu.items.push_back(item(i18n::trc("telim_menu_send_stars"),
+                                      MenuAction::kSendStars, CUI_ICON_STAR,
+                                      true, false, nullptr));
     }
     return menu;
 }

@@ -225,6 +225,56 @@ std::string messageContentText(const Json &content) {
         }
         return out;
     }
+    // Batch 13: Premium, Stars and payments content.
+    auto num = [&](const char *k) {
+        const Json *v = content.find(k);
+        return v ? v->asInt() : (int64_t)0;
+    };
+    auto stars = [](int64_t n) {
+        return std::to_string(n) + (n == 1 ? " Star" : " Stars");
+    };
+    auto months = [](int64_t m, int64_t d) {
+        if (m > 0) return std::to_string(m) + (m == 1 ? " month" : " months");
+        return std::to_string(d) + (d == 1 ? " day" : " days");
+    };
+    if (t == "messageInvoice") {
+        std::string title;
+        if (const Json *pi = content.find("product_info"); pi && pi->isObject())
+            if (const Json *tt = pi->find("title")) title = tt->asString();
+        if (title.empty())
+            if (const Json *tt = content.find("title")) title = tt->asString();
+        return title.empty() ? "[Invoice]" : "[Invoice] " + title;
+    }
+    if (t == "messagePaidMedia") {
+        std::string cap = caption("caption");
+        std::string out = "[Paid media, " + stars(num("star_count")) + "]";
+        return cap.empty() ? out : out + " " + cap;
+    }
+    if (t == "messagePaymentSuccessful") return "Payment completed";
+    if (t == "messageGiveaway") {
+        const Json *pr = content.find("prize");
+        std::string prize = "a giveaway";
+        if (pr && pr->tdType() == "giveawayPrizeStars") {
+            const Json *sc = pr->find("star_count");
+            prize = stars(sc ? sc->asInt() : 0);
+        } else if (pr) {
+            const Json *mc = pr->find("month_count");
+            prize = months(mc ? mc->asInt() : 0, 0) + " of Premium";
+        }
+        return "\xF0\x9F\x8E\x81 Giveaway: " + prize + " for " +
+               std::to_string(num("winner_count")) + " winners";
+    }
+    if (t == "messageGiveawayCompleted") return "\xF0\x9F\x8E\x81 Giveaway completed";
+    if (t == "messageGiveawayWinners")
+        return "\xF0\x9F\x8E\x81 Giveaway winners (" + std::to_string(num("winner_count")) + ")";
+    if (t == "messageGiveawayCreated") return "\xF0\x9F\x8E\x81 Giveaway started";
+    if (t == "messagePremiumGiftCode")
+        return "\xF0\x9F\x8E\x81 Premium gift code: " + months(num("month_count"), num("day_count"));
+    if (t == "messageGiftedPremium")
+        return "\xF0\x9F\x8E\x81 Gifted Premium for " + months(num("month_count"), num("day_count"));
+    if (t == "messageGiftedStars") return "\xF0\x9F\x8E\x81 Gifted " + stars(num("star_count"));
+    if (t == "messageGift") return "\xF0\x9F\x8E\x81 Gift";
+    if (t == "messageChatBoost") return "boosted the chat";
     if (t == "messageChatAddMembers") return "joined the chat";
     if (t == "messageChatJoinByLink") return "joined via invite link";
     if (t == "messageChatDeleteMember") return "left the chat";
