@@ -131,6 +131,8 @@ data::PeerFull peerFullFromUserFullInfo(int64_t userId, const Json &fullInfo) {
         const Json *loc = biz->find("location");
         if (loc) out.businessLocation = fStr(*loc, "address");
         out.businessHours = openingHoursSummary(biz->find("opening_hours"));
+        if (const Json *oh = biz->find("opening_hours"); oh && oh->isObject())
+            out.businessHoursJson = oh->dump();
     }
     return out;
 }

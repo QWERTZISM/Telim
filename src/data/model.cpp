@@ -876,6 +876,7 @@ Message Session::messageFromTl(const Json &m) {
     } else if (content && content->tdType() == "messageChecklist") {
         if (const Json *l = content->find("list")) parseChecklist(*l, out.checklist);
     }
+    if (content) setCommerce(out, *content);
     // Batch 5: scheduling state, thread, comments / replies.
     if (const Json *ss = m.find("scheduling_state"); ss && ss->isObject()) {
         out.scheduled = true;
@@ -948,6 +949,7 @@ Message Session::messageFromTl(const Json &m) {
     const Json *inter = m.find("interaction_info");
     if (inter && inter->isObject()) {
         const Json *reacts = inter->find("reactions");
+        if (reacts && reacts->isObject()) setPaidReactions(out, *reacts);
         if (reacts && reacts->isObject()) {
             const Json *arr = reacts->find("reactions");
             if (arr && arr->isArray()) {
@@ -1154,6 +1156,11 @@ void Session::applyMessageReactions(int64_t chatId, int64_t messageId,
     for (Message &m : c->messages) {
         if (m.id == messageId) {
             m.reactions = std::move(parsed);
+            const Json *reacts = interactionInfo.isObject()
+                                     ? interactionInfo.find("reactions")
+                                     : nullptr;
+            if (reacts && reacts->isObject()) setPaidReactions(m, *reacts);
+            else m.paidReactionStars = 0, m.reactionsJson.clear();
             bus_.publish(
                 Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
             break;
@@ -1210,6 +1217,7 @@ void Session::applyMessageContent(int64_t chatId, int64_t messageId,
                 if (const Json *l = newContent.find("list"))
                     parseChecklist(*l, m.checklist);
             }
+            setCommerce(m, newContent);
             bus_.publish(
                 Event{EventType::MessageUpdated, chatId, messageId, 0, ""});
             break;
@@ -2150,6 +2158,27 @@ void recountPoll(Message::Poll &p) {
     (void)total;
 }
 }  // namespace
+
+void setCommerce(Message &m, const Json &content) {
+    const std::string t = content.tdType();
+    m.commerceKind = t == "messageInvoice"              ? "invoice"
+                     : t == "messagePaidMedia"          ? "paidMedia"
+                     : t == "messageGiveaway"           ? "giveaway"
+                     : t == "messageGiveawayWinners"    ? "giveaway"
+                     : t == "messagePremiumGiftCode"    ? "giftCode"
+                                                        : "";
+    m.commerceJson = m.commerceKind.empty() ? "" : content.dump();
+}
+
+void setPaidReactions(Message &m, const Json &reactions) {
+    m.paidReactionStars = 0;
+    m.reactionsJson.clear();
+    const Json *arr = reactions.find("paid_reactors");
+    if (!arr || !arr->isArray() || arr->arr.empty()) return;
+    for (const Json &r : arr->arr)
+        if (const Json *sc = r.find("star_count")) m.paidReactionStars += sc->asInt();
+    m.reactionsJson = reactions.dump();
+}
 
 bool parsePoll(const Json &poll, Message::Poll &out) {
     if (!poll.isObject() || poll.tdType() != "poll") return false;

@@ -199,6 +199,7 @@ target_sources(telim PRIVATE
 target_sources(telim PRIVATE
                src/data/profile.cpp
                src/data/settings_store.cpp
+               src/ui/premium.cpp src/ui/premium_view.cpp
                src/ui/settings.cpp
                src/ui/info.cpp
                src/ui/info_stats.cpp)
@@ -487,6 +488,7 @@ if(BUILD_TESTING)
     add_executable(test_profiles_settings tests/test_profiles_settings.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/premium.cpp src/ui/premium_view.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
@@ -611,6 +613,7 @@ if(BUILD_TESTING)
     add_executable(test_statistics tests/test_statistics.cpp
                    src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
                    src/data/settings_store.cpp src/ui/settings.cpp
+                   src/ui/premium.cpp src/ui/premium_view.cpp
                    src/ui/boxes_b.cpp src/ui/boxes_c.cpp src/ui/info.cpp
                    src/ui/info_stats.cpp src/ui/history.cpp src/ui/composer.cpp src/ui/history_list.cpp src/ui/history_view.cpp src/ui/rich_text.cpp src/ui/polls.cpp
                    src/ui/dialogs.cpp src/ui/chat_actions.cpp src/ui/shell.cpp src/ui/menu.cpp
@@ -915,6 +918,25 @@ if(BUILD_TESTING)
         target_link_libraries(test_translate_bots PRIVATE Td::TdJson)
     endif()
     add_test(NAME translate_bots COMMAND test_translate_bots)
+
+    # Batch 13: Premium, Stars, boosts, business, paid content —
+    # request shapes, parsing, state transitions, Star amount
+    # formatting, opening hours and the browser hand-off URLs.
+    add_executable(test_premium_stars tests/test_premium_stars.cpp
+                   src/ui/premium.cpp src/ui/premium_view.cpp
+                   src/ui/menu.cpp
+                   src/data/model.cpp src/data/secret_chat.cpp src/data/profile.cpp
+                   src/api/managers.cpp src/apiwrap/api_wrap.cpp
+                   src/tdlib_client.cpp src/ui/fluid/widgets.cpp
+                   src/ui/fluid/theme.cpp src/ui/kit.cpp src/ui/qr.cpp
+                   src/ui/fluid_assets.cpp src/media/ffmpeg_util.cpp)
+    target_include_directories(test_premium_stars PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+    target_compile_options(test_premium_stars PRIVATE -Wall -Wextra)
+    target_link_libraries(test_premium_stars PRIVATE cui::cui ${FFMPEG_LIBRARIES} ZLIB::ZLIB)
+    if(TELIM_ENABLE_TDLIB)
+        target_link_libraries(test_premium_stars PRIVATE Td::TdJson)
+    endif()
+    add_test(NAME premium_stars COMMAND test_premium_stars)
 
     # Batch 11: localisation — lookup, English fallback, plurals,
     # placeholders, text direction, locale formatting, pack cache and

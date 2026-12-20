@@ -22,6 +22,7 @@
 #include "platform/notify_center.h"
 #include "ui/boxes_b.h"
 #include "ui/wallet.h"
+#include "ui/premium_view.h"
 
 namespace telim::settingsui {
 
@@ -2170,10 +2171,10 @@ void drawBusiness(cui_ctx *ui, SettingsUiState &st, Session &session,
                  "shown on the profile; chat links/bot load via "
                  "getBusinessChatLinks/getBusinessConnectedBot.");
         if (navRow(ui, "Away messages", "", hl, "business/away")) {
-            st.businessFeature = 1;
+            telim::premium::requestScreen(telim::premium::Screen::Away);
         }
         if (navRow(ui, "Greeting messages", "", hl, "business/greeting")) {
-            st.businessFeature = 2;
+            telim::premium::requestScreen(telim::premium::Screen::Greeting);
         }
         if (navRow(ui, "Opening hours", "", hl, "business/hours")) {
             st.businessFeature = 3;
@@ -2185,13 +2186,13 @@ void drawBusiness(cui_ctx *ui, SettingsUiState &st, Session &session,
             st.businessFeature = 5;
         }
         if (navRow(ui, "Chat links", "", hl, "business/links")) {
-            st.businessFeature = 6;
+            telim::premium::requestScreen(telim::premium::Screen::BusinessLinks);
         }
         if (navRow(ui, "Chatbots", "", hl, "business/bots")) {
-            st.businessFeature = 7;
+            telim::premium::requestScreen(telim::premium::Screen::BusinessBot);
         }
         if (navRow(ui, "Quick replies", "", hl, "business/replies")) {
-            st.businessFeature = 8;
+            telim::premium::requestScreen(telim::premium::Screen::QuickReplies);
         }
         disabledRow(ui, "Sponsored messages",
                     "Premium-only; the toggle is a P2 track.");
@@ -2423,53 +2424,18 @@ void drawCredits(cui_ctx *ui, SettingsUiState &st, Session &session,
                  "here.");
         return;
     }
-    note(ui, "Stars balance: loaded from the server when live.");
-    const char *const tabItems[] = {"All", "Incoming", "Outgoing"};
-    if (cui_tabs_ex(ui, "credits-tabs", tabItems, 3, &st.creditsTab,
-                    nullptr))
-        (void)0;
-    const Json *tx = nullptr;
-    if (st.creditsTab == 1) tx = &api.liveInfo().starTransactionsIn;
-    if (st.creditsTab == 2) tx = &api.liveInfo().starTransactionsOut;
-    bool any = false;
-    if (tx && tx->isObject()) {
-        const Json *arr = tx->find("transactions");
-        if (arr && arr->isArray()) {
-            for (const Json &t : arr->arr) {
-                any = true;
-                const Json *amount = t.find("star_count");
-                const Json *date = t.find("date");
-                std::string label;
-                if (amount)
-                    label += std::to_string(amount->asInt()) + " Stars";
-                if (date)
-                    label += " — " + std::to_string(date->asInt());
-                cui_text_ex(ui, label.c_str(), nullptr);
-            }
-        }
-    } else if (st.creditsTab == 0) {
-        // All = both directions merged (td_api.tl has no "all"
-        // direction for getStarTransactions).
-        for (const Json *list : {&api.liveInfo().starTransactionsIn,
-                                 &api.liveInfo().starTransactionsOut}) {
-            if (!list->isObject()) continue;
-            const Json *arr = list->find("transactions");
-            if (!arr || !arr->isArray()) continue;
-            for (const Json &t : arr->arr) {
-                any = true;
-                const Json *amount = t.find("star_count");
-                std::string label =
-                    amount ? std::to_string(amount->asInt()) + " Stars"
-                           : "Transaction";
-                cui_text_ex(ui, label.c_str(), nullptr);
-            }
-        }
-    }
-    if (!any)
-        note(ui, "No transactions yet. History arrives from "
-                 "getStarTransactions when live.");
-    disabledRow(ui, "Top up Stars",
-                "Star top-up needs the payment flow (P3 wallet track).");
+    // Batch 13: balance, history (all / incoming / outgoing),
+    // subscriptions and buying Stars live in the Stars dialog
+    // (premium_view.cpp); this screen links to it.
+    note(ui, "Your Stars balance, transaction history and "
+             "subscriptions.");
+    if (actionRow(ui, "Open Stars", true, hl, "credits/stars"))
+        telim::premium::requestScreen(telim::premium::Screen::Stars);
+    if (actionRow(ui, "Buy Stars", false, hl, "credits/stars/buy"))
+        telim::premium::requestScreen(telim::premium::Screen::BuyStars);
+    if (actionRow(ui, "Subscriptions", false, hl, "credits/stars/subs"))
+        telim::premium::requestScreen(telim::premium::Screen::Subscriptions);
+    (void)api;
     (void)hl;
     (void)mock;
 }
@@ -2649,11 +2615,14 @@ void drawPremium(cui_ctx *ui, SettingsUiState &st, Session &session,
         "No ads",
     };
     for (const char *f : features) cui_text_ex(ui, f, nullptr);
-    disabledRow(ui, "Subscribe to Premium",
-                "Premium purchase needs the payment flow (P3 wallet "
-                "track).");
-    disabledRow(ui, "Gift Premium",
-                "Gifting needs the payment flow (P3 wallet track).");
+    // Batch 13: subscribing opens Telegram's payment page in the
+    // browser; gift codes and gifting run in the Premium dialog.
+    if (actionRow(ui, "Subscribe to Premium", true, hl, "premium/subscribe"))
+        telim::premium::requestScreen(telim::premium::Screen::Premium);
+    if (actionRow(ui, "Use a gift code", false, hl, "premium/giftcode"))
+        telim::premium::requestScreen(telim::premium::Screen::GiftCode);
+    if (actionRow(ui, "Gift Premium with Stars", false, hl, "premium/gift"))
+        telim::premium::requestScreen(telim::premium::Screen::GiftPremium);
     (void)st;
     (void)hl;
     (void)mock;
